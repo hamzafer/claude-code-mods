@@ -206,6 +206,15 @@
       "url": "https://github.com/Nam0101/claude-multiverse",
       "description": "A theme in fourteen dark universes: each new session lands in one, from a galactic war to the deep sea, and the Claude critter works at its desk there, showing thinking, commands, errors and done. Subagents arrive through portals, ultracode adds a golden aura, and the scene fits between the desktop app's side panels. Desktop and mobile app; the terminal gets the universe's name and a sparking ULTRA row. No network requests and no model calls",
       "tags": ["band", "toast", "command"]
+    },
+    {
+      "name": "agent-tree",
+      "marketplace": "agent-tree",
+      "repo": "MikeGT4/agent-tree",
+      "author": "MikeGT4",
+      "url": "https://github.com/MikeGT4/agent-tree",
+      "description": "Side pane that shows the session's agents as a live tree: step, context, tokens and cost per agent, stop or correct running agents, model and effort per agent",
+      "tags": ["pane"]
     }
   ]
 }
