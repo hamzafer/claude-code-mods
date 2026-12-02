@@ -206,6 +206,15 @@
       "url": "https://github.com/Nam0101/claude-multiverse",
       "description": "A theme in fourteen dark universes: each new session lands in one, from a galactic war to the deep sea, and the Claude critter works at its desk there, showing thinking, commands, errors and done. Subagents arrive through portals, ultracode adds a golden aura, and the scene fits between the desktop app's side panels. Desktop and mobile app; the terminal gets the universe's name and a sparking ULTRA row. No network requests and no model calls",
       "tags": ["band", "toast", "command"]
+    },
+    {
+      "name": "morse-trainer",
+      "marketplace": "morse-clode",
+      "repo": "and-n/morse_clode",
+      "author": "and-n",
+      "url": "https://github.com/and-n/morse_clode",
+      "description": "Learn Morse code while Claude works: a trainer pane opens beside the chat while Claude is busy and pauses when it is done. By ear or silent, with the Koch method, climbing from single letters to groups of five. Sound on macOS; no network requests and no model calls",
+      "tags": ["pane", "command"]
     }
   ]
 }
