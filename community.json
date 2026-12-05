@@ -206,6 +206,15 @@
       "url": "https://github.com/Nam0101/claude-multiverse",
       "description": "A theme in fourteen dark universes: each new session lands in one, from a galactic war to the deep sea, and the Claude critter works at its desk there, showing thinking, commands, errors and done. Subagents arrive through portals, ultracode adds a golden aura, and the scene fits between the desktop app's side panels. Desktop and mobile app; the terminal gets the universe's name and a sparking ULTRA row. No network requests and no model calls",
       "tags": ["band", "toast", "command"]
+    },
+    {
+      "name": "context-bar-slim",
+      "marketplace": "context-bar-slim",
+      "repo": "Kromatic-Innovation/context-bar-slim",
+      "author": "Kromatic-Innovation",
+      "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
+      "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
+      "tags": ["band", "command"]
     }
   ]
 }
