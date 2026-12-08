@@ -1,6 +1,6 @@
 // Agent Radar: what are my subagents and background commands cooking?
 //   The band above the prompt has one live line per running subagent or background Bash
-//   command: status, time and what it is doing right now; a finished one shows a check for
+//   command, and per agent CLI (codex exec, agy, grok…) run in the foreground: status, time and what it is doing right now; a finished one shows a check for
 //   30 s. A toast says when each finishes. /radar opens a pane with every one of them: a
 //   subagent's messages, a command's output tail.
 import { atom, read, update } from 'claude-code'
@@ -8,7 +8,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { RadarAgent } from '../types'
 import { bandsFile, orderRows, parseOrder, stackBands } from './bands'
-import { OPEN_SH, TAILS_SH, baseName, blocks, clean, outputPathOf, parseOpen, program, shellLabel, tailLines } from './watch'
+import { OPEN_SH, TAILS_SH, agentOf, baseName, blocks, clean, outputPathOf, parseOpen, program, shellLabel, tailLines } from './watch'
 
 const PANE = 'agent-radar'
 const SHOW_DONE_MS = 30_000 // a finished agent stays in the band this long
@@ -72,10 +72,22 @@ export const register: Register = on => {
   })
 
   // A background Bash command: a line until its output file is no longer open.
+  // An agent CLI (codex exec, agy, grok…) run in the foreground: a line while the call runs.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const r = await next(e)
-    if (r.deny || r.isError) return r
+    const fg = e.run_in_background ? undefined : await foreground($, e.command, e.description)
+    let r: Awaited<ReturnType<typeof next>>
+    try {
+      r = await next(e)
+    } catch (err) {
+      if (fg) await settleForeground($, fg, 'failed', 'stopped')
+      throw err
+    }
     const result = r.result as { backgroundTaskId?: string; backgroundOutputPath?: string } | undefined
+    if (fg) {
+      if (result?.backgroundTaskId) await update($, agents, list => list.filter(a => a.id !== fg)) // Ctrl+B or a timeout moved it: the background line below takes over
+      else await settleForeground($, fg, r.deny || r.isError ? 'failed' : 'done', r.deny ? 'denied' : r.isError ? 'exited with an error' : 'finished')
+    }
+    if (r.deny || r.isError) return r
     if (!e.run_in_background && !result?.backgroundTaskId) return r // it ran in the foreground (or Ctrl+B / a timeout moved it)
     const out = outputPathOf(r.text, result)
     if (!out) return r // no output file, no way to tell when it ends: better no line than a stuck one
@@ -225,6 +237,22 @@ export const register: Register = on => {
 async function readBandOrder($: EngineInterface): Promise<string[]> {
   const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
+}
+
+// A line for an agent CLI run in the foreground; its id, or undefined for any other command.
+async function foreground($: EngineInterface, command: string, description?: string): Promise<string | undefined> {
+  if (!agentOf(command)) return undefined
+  const { label, detail } = shellLabel(command, description)
+  const id = `fg:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: Date.now(), tools: 0, last: 'running', detail }
+  await update($, agents, list => [one, ...list.filter(a => a.id !== id)].slice(0, LIMIT))
+  return id
+}
+
+async function settleForeground($: EngineInterface, id: string, status: 'done' | 'failed', last: string) {
+  const list = await update($, agents, all => all.map(a => (a.id === id ? { ...a, status, last, endedAt: Date.now() } : a)))
+  const one = list.find(a => a.id === id)
+  if (one) $.ui.toast(`${status === 'done' ? '✓' : '✗'} ${one.description} ${status === 'done' ? 'done' : 'failed'} (${elapsed(one)})`)
 }
 
 // Forgets the cached band order, for tests.
