@@ -357,7 +357,9 @@ A Claude Code hook that holds risky commands and shows what they would delete.
 ![blast-radius: Claude Code holds rm -rf and lists the files and size it would delete](../images/blast-radius.png)
 
 - Holds `rm -r`, `git push --force` and migrations (prisma, supabase, drizzle-kit, knex, sequelize, rails, alembic, typeorm)
+- Holds PowerShell's `Remove-Item -Recurse` too, and its aliases (`rm`, `ri`, `del`, `erase`, `rd`, `rmdir`)
 - Lists the files and size an `rm` would delete. It expands `~` and `$HOME`. A path with any other shell variable shows "can't preview" instead of a guess
+- **Windows:** the preview runs Git for Windows' own `bash.exe` (`CLAUDE_CODE_GIT_BASH_PATH`, else Program Files or `LOCALAPPDATA`), never the `bash` on PATH, which is often WSL's launcher. Without Git Bash it says "can't preview". `~` falls back to `USERPROFILE` when `HOME` is unset
 - Lists the remote commits a force push would drop
 - No answer in 60 s cancels the command
 - Claude gets the reason, so an auto-mode or unattended session keeps going
