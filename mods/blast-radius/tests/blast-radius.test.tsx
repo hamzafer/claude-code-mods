@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { classify, resetBandOrder, timeoutFrom } from '../hooks/register'
+import { classify, classifyPowerShell, resetBandOrder, resetHostTools, timeoutFrom } from '../hooks/register'
 
 const PANE = { component: 'Pane', requestId: 'blast-radius', props: { title: 'Blast Radius', isFocused: true, bodyColumns: 100, placement: 'dock' } }
 
@@ -8,6 +8,7 @@ const PANE = { component: 'Pane', requestId: 'blast-radius', props: { title: 'Bl
 // Its clock is the test's: pass one from mock.clock to move it, or the engine makes its own.
 function engine(on: any, ran: string[], { surfaces = ['terminal'], opened = [] as unknown[], clock = undefined as unknown, isPlaced = true, previews = [] as string[][], scripts = [] as string[] } = {}) {
   resetBandOrder()
+  resetHostTools() // no OS=Windows_NT below: bash and sleep from PATH, wherever the tests run
   if (!clock) mock.clock(on)
   on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
   on('session.surfaces', () => ({ value: surfaces }))
@@ -306,5 +307,144 @@ describe('blast-radius', () => {
     await second
     expect(ran).toEqual(['git push --force'])
     await next.unmount()
+  })
+
+  test('a path with spaces stays one path in the preview', async ($, on) => {
+    const ran: string[] = []
+    const previews: string[][] = []
+    const scripts: string[] = []
+    engine(on, ran, { previews, scripts })
+    const call = $.tool.call({ tool: 'Bash', command: 'rm -rf "my build"' } as any)
+    const ui = await heldPane($)
+    expect(previews).toEqual([['my build']])
+    expect(scripts[0]).toMatch(/^IFS=\$'\\n'; /) // unquoted $p splits on newlines only, so `my build` stays one word
+    await ui.press({ key: 'cancel' })
+    await call
+    await ui.unmount()
+  })
+
+  test('a relative path that matches nothing says where it looked', async ($, on) => {
+    resetBandOrder()
+    resetHostTools()
+    mock.clock(on)
+    on('env.get', () => ({ value: undefined }) as any)
+    on('session.surfaces', () => ({ value: [] }) as any)
+    on('tool.call', () => ({ result: {}, text: 'ok' }) as any)
+    on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }) as any)
+    const r: any = await $.tool.call({ tool: 'Bash', command: 'rm -r missing' } as any)
+    expect(r.deny).toMatch(/delete nothing that exists right now \(relative paths checked from the session folder\)/)
+  })
+})
+
+describe('blast-radius on Windows and in PowerShell', () => {
+  test('classifies PowerShell deletes, force pushes and migrations', () => {
+    const del = classifyPowerShell('Remove-Item -Recurse -Force C:\\tmp\\build')
+    expect(del?.risk).toBe('delete')
+    expect(del?.targets).toEqual(['C:/tmp/build'])
+    expect(classifyPowerShell('rm -r dist')?.targets).toEqual(['dist'])
+    expect(classifyPowerShell('ri -rec -Path a,b -Exclude keep.txt')?.targets).toEqual(['a', 'b'])
+    expect(classifyPowerShell('Remove-Item -Recurse out -ErrorAction SilentlyContinue')?.targets).toEqual(['out'])
+    const quoted = classifyPowerShell('Remove-Item -LiteralPath:"C:\\x y" -Recurse')
+    expect(quoted?.targets).toEqual(['C:/x y'])
+    expect(quoted?.hasQuotes).toBe(true) // a quoted '$HOME' is literal in PowerShell: reported, not expanded
+    const cd = classifyPowerShell('Set-Location D:\\work; Remove-Item -Recurse out')
+    expect(cd?.cwd).toBe('D:/work')
+    expect(cd?.targets).toEqual(['out'])
+    expect(classifyPowerShell('Get-ChildItem *.tmp | Remove-Item -Recurse')?.fromPipe).toBe(true)
+    expect(classifyPowerShell('git push --force origin main')?.risk).toBe('force-push')
+    expect(classifyPowerShell('npx prisma migrate deploy')?.risk).toBe('migration')
+    expect(classifyPowerShell('Remove-Item file.txt')).toBeNull()
+    expect(classifyPowerShell('Get-ChildItem -Recurse')).toBeNull()
+    expect(classifyPowerShell('git push origin main')).toBeNull()
+  })
+
+  test('a Bash rm -r previews with Git Bash and waits with its sleep.exe, ~ from USERPROFILE', async ($, on) => {
+    const ran: string[] = []
+    const argv0: string[] = []
+    const previews: string[][] = []
+    resetBandOrder()
+    resetHostTools()
+    mock.clock(on)
+    on('env.get', (_$: any, e: any) => ({ value: ({ OS: 'Windows_NT', ProgramFiles: 'C:\\Program Files', USERPROFILE: 'C:\\Users\\me' } as any)[e.name] }) as any)
+    on('fs.exists', (_$: any, e: any) => ({ value: ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\sleep.exe'].includes(e.path) }) as any)
+    on('session.surfaces', () => ({ value: ['desktop'] }) as any)
+    on('tool.call', (_$: any, e: any) => {
+      ran.push(e.command)
+      return { result: {}, text: 'ok' } as any
+    })
+    on('process.run', async (_$: any, e: any) => {
+      const argv: string[] = e.argv
+      argv0.push(argv[0]!)
+      if (argv[0]!.endsWith('sleep.exe')) await new Promise(done => (globalThis as any).setTimeout(done, 5))
+      if (argv[0]!.endsWith('bash.exe')) previews.push(argv.slice(4))
+      return { value: { exitCode: 0, stdout: argv[0]!.endsWith('bash.exe') ? 'S 4\nF C:/Users/me/tmp/x.txt' : '', stderr: '' } } as any
+    })
+    on('ui.open', () => ({ value: { isPlaced: true } }) as any)
+    on('ui.close', () => ({ value: undefined }) as any)
+    const call = $.tool.call({ tool: 'Bash', command: 'rm -rf ~/tmp' } as any)
+    const ui = await heldPane($)
+    expect(await ui.find({ type: 'Text', text: /delete 1 file \(4 KB\)/ })).toBeDefined()
+    expect(previews).toEqual([['C:/Users/me/tmp']])
+    expect(argv0).toContain('C:\\Program Files\\Git\\bin\\bash.exe')
+    expect(argv0).toContain('C:\\Program Files\\Git\\usr\\bin\\sleep.exe')
+    expect(argv0).not.toContain('bash') // never PATH's bash, which may be WSL's
+    expect(argv0).not.toContain('sleep')
+    await ui.press({ key: 'proceed' })
+    await call
+    expect(ran).toEqual(['rm -rf ~/tmp'])
+    await ui.unmount()
+  })
+
+  test('a PowerShell Remove-Item -Recurse is held and previewed with the Git Bash Claude Code is set to', async ($, on) => {
+    const ran: string[] = []
+    const argv0: string[] = []
+    const previews: string[][] = []
+    resetBandOrder()
+    resetHostTools()
+    mock.clock(on)
+    on('env.get', (_$: any, e: any) => ({ value: ({ OS: 'Windows_NT', CLAUDE_CODE_GIT_BASH_PATH: 'D:\\tools\\Git\\bin\\bash.exe' } as any)[e.name] }) as any)
+    on('fs.exists', (_$: any, e: any) => ({ value: ['D:\\tools\\Git\\bin\\bash.exe', 'D:\\tools\\Git\\usr\\bin\\sleep.exe'].includes(e.path) }) as any)
+    on('session.surfaces', () => ({ value: ['desktop'] }) as any)
+    on('tool.call', (_$: any, e: any) => {
+      ran.push(e.command)
+      return { result: {}, text: 'ok' } as any
+    })
+    on('process.run', async (_$: any, e: any) => {
+      const argv: string[] = e.argv
+      argv0.push(argv[0]!)
+      if (argv[0]!.endsWith('sleep.exe')) await new Promise(done => (globalThis as any).setTimeout(done, 5))
+      if (argv[0]!.endsWith('bash.exe')) previews.push(argv.slice(4))
+      const stdout = argv[0]!.endsWith('bash.exe') ? 'S 8\nF C:/tmp/build/a.js\nF C:/tmp/build/b.js' : ''
+      return { value: { exitCode: 0, stdout, stderr: '' } } as any
+    })
+    on('ui.open', () => ({ value: { isPlaced: true } }) as any)
+    on('ui.close', () => ({ value: undefined }) as any)
+    await $.tool.call({ tool: 'PowerShell', command: 'Get-ChildItem -Recurse' } as any) // not risky: runs untouched
+    const call = $.tool.call({ tool: 'PowerShell', command: 'Remove-Item -Recurse -Force C:\\tmp\\build' } as any)
+    const ui = await heldPane($)
+    expect(await ui.find({ type: 'Text', text: /delete 2 files \(8 KB\)/ })).toBeDefined()
+    expect(previews).toEqual([['C:/tmp/build']])
+    expect(argv0).toContain('D:\\tools\\Git\\bin\\bash.exe')
+    expect(argv0).toContain('D:\\tools\\Git\\usr\\bin\\sleep.exe')
+    await ui.press({ key: 'cancel' })
+    const r: any = await call
+    expect(r.deny).toMatch(/pressed Cancel/)
+    expect(ran).toEqual(['Get-ChildItem -Recurse'])
+    await ui.unmount()
+  })
+
+  test('without Git Bash, or with paths from a pipeline, it says it cannot preview, never "nothing"', async ($, on) => {
+    resetBandOrder()
+    resetHostTools()
+    mock.clock(on)
+    on('env.get', (_$: any, e: any) => ({ value: e.name === 'OS' ? 'Windows_NT' : undefined }) as any)
+    on('fs.exists', () => ({ value: false }) as any)
+    on('session.surfaces', () => ({ value: [] }) as any)
+    on('tool.call', () => ({ result: {}, text: 'ok' }) as any)
+    on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }) as any)
+    const noGit: any = await $.tool.call({ tool: 'PowerShell', command: 'Remove-Item -Recurse build' } as any)
+    expect(noGit.deny).toMatch(/can't preview: Git Bash not found/)
+    const piped: any = await $.tool.call({ tool: 'PowerShell', command: 'Get-ChildItem *.tmp | Remove-Item -Recurse' } as any)
+    expect(piped.deny).toMatch(/can't preview: the paths come from a pipeline/)
   })
 })

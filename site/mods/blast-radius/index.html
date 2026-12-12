@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>blast-radius: preview rm -rf and force pushes in Claude Code</title>
-<meta name="description" content="Holds risky Bash commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.">
+<meta name="description" content="Holds risky Bash and PowerShell commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.">
 <link rel="canonical" href="https://hamzafer.github.io/claude-code-mods/mods/blast-radius/">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#eef0f3" media="(prefers-color-scheme: light)">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Claude Code mods and themes">
 <meta property="og:title" content="blast-radius: preview rm -rf and force pushes in Claude Code">
-<meta property="og:description" content="Holds risky Bash commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.">
+<meta property="og:description" content="Holds risky Bash and PowerShell commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.">
 <meta property="og:url" content="https://hamzafer.github.io/claude-code-mods/mods/blast-radius/">
 <meta property="og:image" content="https://hamzafer.github.io/claude-code-mods/images/gallery/blast-radius.png">
 <meta property="og:image:alt" content="blast-radius held a command: rm -rf would delete 9 files (252 KB), with Cancel and Proceed buttons">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="blast-radius: preview rm -rf and force pushes in Claude Code">
-<meta name="twitter:description" content="Holds risky Bash commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.">
+<meta name="twitter:description" content="Holds risky Bash and PowerShell commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.">
 <meta name="twitter:image" content="https://hamzafer.github.io/claude-code-mods/images/gallery/blast-radius.png">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;600&family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap">
 <link rel="stylesheet" href="../../style.css">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "blast-radius", "description": "Holds risky Bash commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.", "url": "https://hamzafer.github.io/claude-code-mods/mods/blast-radius/", "codeRepository": "https://github.com/hamzafer/claude-code-mods/tree/main/mods/blast-radius", "programmingLanguage": "TypeScript", "runtimePlatform": "Claude Code", "version": "0.2.6", "license": "https://opensource.org/licenses/MIT", "author": {"@type": "Person", "name": "hamzafer", "url": "https://github.com/hamzafer"}, "image": "https://hamzafer.github.io/claude-code-mods/images/gallery/blast-radius.png", "isPartOf": {"@type": "CollectionPage", "name": "Claude Code mods and themes", "url": "https://hamzafer.github.io/claude-code-mods/"}}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "blast-radius", "description": "Holds risky Bash and PowerShell commands in Claude Code, like rm -r, force pushes and migrations, and shows what they would delete before they run.", "url": "https://hamzafer.github.io/claude-code-mods/mods/blast-radius/", "codeRepository": "https://github.com/hamzafer/claude-code-mods/tree/main/mods/blast-radius", "programmingLanguage": "TypeScript", "runtimePlatform": "Claude Code", "version": "0.3.0", "license": "https://opensource.org/licenses/MIT", "author": {"@type": "Person", "name": "hamzafer", "url": "https://github.com/hamzafer"}, "image": "https://hamzafer.github.io/claude-code-mods/images/gallery/blast-radius.png", "isPartOf": {"@type": "CollectionPage", "name": "Claude Code mods and themes", "url": "https://hamzafer.github.io/claude-code-mods/"}}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Claude Code mods and themes", "item": "https://hamzafer.github.io/claude-code-mods/"}, {"@type": "ListItem", "position": 2, "name": "blast-radius", "item": "https://hamzafer.github.io/claude-code-mods/mods/blast-radius/"}]}</script>
 </head>
 <body class="mod c-guard">
@@ -42,8 +42,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><a href="../../">claude-code-mods</a> <span aria-hidden="true">/</span> <a href="../../#cat-guard">Guard your repo</a> <span aria-hidden="true">/</span> <span aria-current="page">blast-radius</span></nav>
 <header class="mod-head">
   <h1>blast-radius</h1>
-  <p class="lede">Holds risky Bash commands and shows what they would change before they run.</p>
-  <p class="meta"><span class="cat-chip"><span class="sq" aria-hidden="true">■</span> Guard your repo</span> <span>Version 0.2.6</span></p>
+  <p class="lede">Holds risky Bash and PowerShell commands and shows what they would change before they run.</p>
+  <p class="meta"><span class="cat-chip"><span class="sq" aria-hidden="true">■</span> Guard your repo</span> <span>Version 0.3.0</span></p>
 </header>
 <figure class="shot"><div class="shot-frame"><img style="--w:384px" src="../../images/gallery/blast-radius.png" width="768" height="169" alt="blast-radius held a command: rm -rf would delete 9 files (252 KB), with Cancel and Proceed buttons" decoding="async" fetchpriority="high"></div><figcaption>Holds an rm -rf and shows what it would delete.</figcaption></figure>
 <div class="mod-body">
@@ -65,11 +65,12 @@ claude plugin install blast-radius@claude-code-mods"><code><span class="ps" aria
 </section>
 <section aria-labelledby="how-h"><h2 id="how-h">How it behaves</h2>
 <ul class="notes">
-<li>Holds rm -r, git push --force and migrations (prisma, supabase, drizzle-kit, rails, alembic).</li>
+<li>Holds rm -r, git push --force and migrations (prisma, supabase, drizzle-kit, rails, alembic), and PowerShell&#x27;s Remove-Item -Recurse.</li>
 <li>Lists the files and size an rm would delete. A path with a shell variable other than ~ or $HOME shows &quot;can&#x27;t preview&quot; instead of a guess.</li>
 <li>Lists the remote commits a force push would drop.</li>
 <li>No answer in 60 s cancels the command. Claude gets the reason, so an unattended session keeps going. It never runs the command on its own.</li>
 <li>With no screen attached (a plain claude -p run), it cancels at once.</li>
+<li>On Windows the preview runs Git for Windows&#x27; own bash, not the bash on PATH, which is often WSL&#x27;s.</li>
 <li>One command is held at a time. A second one waits its turn, then gets its own full countdown.</li>
 </ul>
 </section>

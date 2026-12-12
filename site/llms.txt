@@ -37,7 +37,7 @@ Install: `npx claude-code-mods@latest` (tick the mods you want), or `claude plug
 
 ## Guard your repo
 
-- [blast-radius](https://hamzafer.github.io/claude-code-mods/mods/blast-radius/): Holds risky Bash commands and shows what they would change before they run.
+- [blast-radius](https://hamzafer.github.io/claude-code-mods/mods/blast-radius/): Holds risky Bash and PowerShell commands and shows what they would change before they run.
 - [secret-guard](https://hamzafer.github.io/claude-code-mods/mods/secret-guard/): Keeps API keys and tokens out of Claude's context, your files and your commits: hides them in tool output, and asks before a write, commit or push adds one.
 
 ## Spend less
