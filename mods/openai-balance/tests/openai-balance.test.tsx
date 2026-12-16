@@ -19,7 +19,7 @@ function engine(on: any, opts: { todaySpend: () => number; todayItem?: string; t
   let now = NOW
   const files = opts.files ?? {}
   resetBandOrder()
-  on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : e.name === 'OPENAI_ADMIN_KEY' && from === 'env' ? KEY : undefined }))
   on('fs.exists', (_$: any, e: any) => ({ value: e.path in files }))
   on('fs.read', (_$: any, e: any) => ({ value: files[e.path] ?? '' }))
   on('session.start', (_$: any, e: any) => ({ sessionId: 's', cwd: e.cwd }))
@@ -36,7 +36,7 @@ function engine(on: any, opts: { todaySpend: () => number; todayItem?: string; t
   on('ui.status', () => ({ value: undefined }))
   on('ui.render', ($: any, e: any) => opts.beneath ?? $.ui.resolve(e).Text({ children: 'engine band' }))
   on('process.run', (_$: any, e: any) => {
-    const hit = (e.argv[0] === 'printenv' && from === 'env') || (e.argv[0] === 'security' && from === 'keychain')
+    const hit = e.argv[0] === 'security' && from === 'keychain'
     return { value: { exitCode: hit ? 0 : 1, stdout: hit ? `${KEY}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('http.fetch', (_$: any, e: any) => {
