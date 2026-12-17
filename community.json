@@ -206,6 +206,15 @@
       "url": "https://github.com/Nam0101/claude-multiverse",
       "description": "A theme in fourteen dark universes: each new session lands in one, from a galactic war to the deep sea, and the Claude critter works at its desk there, showing thinking, commands, errors and done. Subagents arrive through portals, ultracode adds a golden aura, and the scene fits between the desktop app's side panels. Desktop and mobile app; the terminal gets the universe's name and a sparking ULTRA row. No network requests and no model calls",
       "tags": ["band", "toast", "command"]
+    },
+    {
+      "name": "right-model",
+      "marketplace": "right-model",
+      "repo": "Smery55/right-model",
+      "author": "Smery55",
+      "url": "https://github.com/Smery55/right-model",
+      "description": "Picks the model and effort for each prompt and each subagent, and shows the choice above the prompt, with Lighter and Stronger buttons it learns from. The model only goes up inside a conversation, to spare the prompt cache. An Improve button rewrites your draft before you send it, and /right-model stats counts what changed. Interface in 36 languages. One Haiku call per prompt; Improve calls Opus",
+      "tags": ["band", "command"]
     }
   ]
 }
