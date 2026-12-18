@@ -135,7 +135,7 @@ describe('token-weather cache lifetime detection', () => {
     for (const reason of ['clear', 'resume'] as const) {
       await $.session.end({ reason, sessionId: 's' } as any)
       isWiped = true
-      await clock.advance(20_000) // past the end step's time bound, whatever it is
+      await clock.advance(120_000) // past the end step's time bound, whatever the version sets it to
       await new Promise(r => setTimeout(r, 50)) // what the mod starts then is not awaited
       await turn('{"type":"user"}')
       const ui = await $.ui.mount({ surface: 'terminal', ...BAND } as any)

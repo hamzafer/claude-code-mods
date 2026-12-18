@@ -72,6 +72,7 @@ export const register: Register = (on, options) => {
     const isNew = e.reason === 'clear' || e.reason === 'resume'
     if (isNew) {
       stop()
+      ticket++ // a reading of the old conversation still in flight is dropped
       await update($, lastRequestAt, () => null)
       await update($, current, () => null)
       await update($, readings, () => [])
@@ -94,7 +95,8 @@ export const register: Register = (on, options) => {
   // return; a hook above may still be running then (rereadCompacted). A precompute installs nothing.
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
-    if (!e.agentId && e.trigger !== 'precompute' && 'messages' in result) {
+    if (!e.agentId && e.trigger !== 'precompute' && result.messages !== undefined) {
+      ticket++ // a reading of the old window still in flight is dropped
       try {
         $.clock.after(0, () => void rereadCompacted($).catch(() => {}))
       } catch {
@@ -293,6 +295,12 @@ function arm($: EngineInterface, since: number, now: number, ttlMs: number) {
   })
 }
 
+// Each reading takes a ticket when it starts, and a reset (a /clear, a resume, a /compact) takes
+// one too: a reading is written only if its ticket is still the latest, so an older one never
+// lands over a newer one or over a reset. Kept in this file, not the host: a reload starts it
+// over, and a reading the old file started is dropped once that file unloads (see turn.step).
+let ticket = 0
+
 // The context window's fill now, against the window auto-compact measures (an `autoCompactWindow`
 // smaller than the model's counts); null when the engine has no window yet or the call fails.
 async function measure($: EngineInterface): Promise<TokenWeatherReading | null> {
@@ -308,15 +316,18 @@ async function measure($: EngineInterface): Promise<TokenWeatherReading | null> 
 
 // Updates the band's figures without adding a point to the per-turn history.
 async function refreshReading($: EngineInterface) {
+  const mine = ++ticket
   const reading = await measure($)
-  if (reading) await update($, current, () => reading)
+  if (reading && mine === ticket) await update($, current, () => reading)
 }
 
 // After a compaction. context.tokens is the last response's fill, which the engine drops when it
 // installs a compaction. Still set, a hook above has not returned and the window is the old one:
 // the band drops its figures and history, as a /clear does, and the next request shows the new ones.
 async function rereadCompacted($: EngineInterface) {
+  const mine = ++ticket
   const isInstalled = (await $.session.usage().catch(() => null))?.context.tokens === undefined
+  if (mine !== ticket) return // a newer reading took over
   if (isInstalled) return refreshReading($)
   await update($, current, () => null)
   await update($, readings, () => [])
@@ -324,8 +335,9 @@ async function rereadCompacted($: EngineInterface) {
 
 // A turn's end: the figures, and one more point of history.
 async function takeReading($: EngineInterface) {
+  const mine = ++ticket
   const reading = await measure($)
-  if (!reading) return
+  if (!reading || mine !== ticket) return
   await update($, current, () => reading)
   await update($, readings, history => [...history, reading].slice(-HISTORY))
 }

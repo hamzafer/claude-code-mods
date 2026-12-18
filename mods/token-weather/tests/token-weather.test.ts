@@ -207,7 +207,7 @@ describe('token-weather', () => {
       tokens = now
       await $.session.end({ reason, sessionId: 's' } as any)
       expect(await ui.find({ type: 'Text', text: /of context/ })).toBeUndefined() // the old window is gone at once
-      await clock.advance(20_000) // past the end step's time bound, whatever it is
+      await clock.advance(120_000) // past the end step's time bound, whatever the version sets it to
       await new Promise(r => setTimeout(r, 50)) // the reading it starts is not awaited
       expect(await ui.find({ type: 'Text', text: shown })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: /^[▁▂▃▄▅▆▇█]$/ })).toBeDefined() // one point of history, as at a session's start
@@ -217,11 +217,12 @@ describe('token-weather', () => {
   test("a subagent's /compact, a skipped one or a precompute leaves the reading alone", async ($, on) => {
     let tokens = 180_000
     let skips = false
+    let keepsKey = false
     const clock = mock.clock(on, { now: 1_000_000 })
     const messages = [{ role: 'user', text: 'hi', toolUses: [] }]
     on('session.start', (_$, e) => ({ sessionId: 's', cwd: e.cwd }) as any)
     on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens, window: 200_000 } } }) as any)
-    on('session.compact', () => (skips ? { skip: 'blocked' } : { messages }) as any)
+    on('session.compact', () => (skips ? { skip: 'blocked', ...(keepsKey ? { messages: undefined } : {}) } : { messages }) as any)
     on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: 'engine band' }) as any) // the engine's own band
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
     const ui = await $.ui.mount({ plugin: 'token-weather', surface: 'terminal', ...BAND } as any)
@@ -232,6 +233,13 @@ describe('token-weather', () => {
 
     skips = true
     await $.session.compact({ trigger: 'manual', messages } as any) // vetoed: the window is as it was
+    await clock.advance(0)
+    await new Promise(r => setTimeout(r, 50)) // a check, had one started, is not awaited
+    expect(await ui.find({ type: 'Text', text: /90% of context/ })).toBeDefined()
+    keepsKey = true
+    await $.session.compact({ trigger: 'manual', messages } as any) // vetoed, with the key there but unset
+    await clock.advance(0)
+    await new Promise(r => setTimeout(r, 50))
     expect(await ui.find({ type: 'Text', text: /90% of context/ })).toBeDefined()
 
     skips = false
@@ -239,6 +247,56 @@ describe('token-weather', () => {
     await clock.advance(0)
     await new Promise(r => setTimeout(r, 50)) // a check, had one started, is not awaited
     expect(await ui.find({ type: 'Text', text: /90% of context/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('a slow reading never lands over a newer one or over a /clear', async ($, on) => {
+    // Each usage call waits for its own release, so the test decides the order they answer in.
+    let tokens = 20_000
+    const waiting: (() => void)[] = []
+    let holds = false
+    const clock = mock.clock(on, { now: 1_000_000 })
+    on('session.start', (_$, e) => ({ sessionId: 's', cwd: e.cwd }) as any)
+    on('session.usage', async () => {
+      const fill = tokens // the window as it was when the reading started
+      if (holds) await new Promise<void>(r => waiting.push(r))
+      return { value: { startedAt: 0, rateLimits: [], context: { tokens: fill, window: 200_000 } } } as any
+    })
+    on('session.end', (_$, e: any) => ({ sessionId: e.sessionId }) as any)
+    on('turn.step', async function* (_$, e) {
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null } as any
+    })
+    on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: 'engine band' }) as any) // the engine's own band
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    const ui = await $.ui.mount({ plugin: 'token-weather', surface: 'terminal', ...BAND } as any)
+    const settle = () => new Promise(r => setTimeout(r, 50)) // the readings are not awaited
+
+    // Two requests: the older reading answers last.
+    holds = true
+    tokens = 100_000
+    await request($, 't1')
+    tokens = 160_000
+    await request($, 't1')
+    await settle()
+    waiting[1]?.()
+    await settle()
+    waiting[0]?.()
+    await settle()
+    expect(await ui.find({ type: 'Text', text: /80% of context/ })).toBeDefined()
+
+    // A request's reading still in flight at a /clear: the old conversation's figures stay gone.
+    tokens = 180_000
+    await request($, 't1')
+    await settle()
+    await $.session.end({ reason: 'clear', sessionId: 's' } as any)
+    waiting[2]?.()
+    await settle()
+    expect(await ui.find({ type: 'Text', text: /90% of context/ })).toBeUndefined()
+    holds = false
+    tokens = 16_000
+    await clock.advance(120_000) // past the end step's time bound: the new conversation is read
+    await settle()
+    expect(await ui.find({ type: 'Text', text: /8% of context/ })).toBeDefined()
     await ui.unmount()
   })
 
