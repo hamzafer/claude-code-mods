@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { classify, classifyPowerShell, resetBandOrder, resetHostTools, timeoutFrom } from '../hooks/register'
+import { classify } from '../hooks/bash'
+import { classifyPowerShell } from '../hooks/powershell'
+import { resetBandOrder, resetHostTools, timeoutFrom } from '../hooks/register'
 
 const PANE = { component: 'Pane', requestId: 'blast-radius', props: { title: 'Blast Radius', isFocused: true, bodyColumns: 100, placement: 'dock' } }
 
@@ -63,6 +65,19 @@ describe('blast-radius', () => {
     expect(classify('rm file.txt')).toBeNull()
     expect(classify('git push origin main')).toBeNull()
     expect(classify('ls -la && echo rm -rf')).toBeNull()
+  })
+
+  test('reads force pushes in combined short flags, and not --force-if-includes alone', () => {
+    for (const read of [classify, classifyPowerShell]) {
+      expect(read('git push -fu origin main')?.risk).toBe('force-push')
+      expect(read('git push -uf origin main')?.risk).toBe('force-push')
+      expect(read('git push --force-with-lease origin main')?.risk).toBe('force-push')
+      expect(read('git push --force-with-lease --force-if-includes')?.risk).toBe('force-push')
+      expect(read('git push origin +main')?.risk).toBe('force-push')
+      expect(read('git push --force-if-includes origin main')).toBeNull()
+      expect(read('git push -u origin main')).toBeNull()
+      expect(read('git push -ofast origin main')).toBeNull() // -o takes a value: this f is in it, not a flag
+    }
   })
 
   test('Cancel refuses the command with the reason', async ($, on) => {
@@ -450,6 +465,45 @@ describe('blast-radius on Windows and in PowerShell', () => {
     expect(piped.deny).toMatch(/can't preview: the paths come from a pipeline/)
   })
 
+  test('on Windows git runs by its full path, never by a bare name the working folder could answer', async ($, on) => {
+    const argv0: string[] = []
+    resetBandOrder()
+    resetHostTools()
+    mock.clock(on)
+    on('env.get', (_$: any, e: any) => ({ value: ({ OS: 'Windows_NT', ProgramFiles: 'C:\\Program Files' } as any)[e.name] }) as any)
+    on('fs.exists', (_$: any, e: any) => ({ value: e.path.endsWith('C:\\Program Files\\Git\\cmd\\git.exe') }) as any)
+    on('session.surfaces', () => ({ value: [] }) as any)
+    on('tool.call', () => ({ result: {}, text: 'ok' }) as any)
+    on('process.run', (_$: any, e: any) => {
+      argv0.push(e.argv[0])
+      return { value: { exitCode: 0, stdout: 'abc123 a commit', stderr: '' } } as any
+    })
+    const r: any = await $.tool.call({ tool: 'PowerShell', command: 'cd C:\\evil; git push -f' } as any)
+    expect(r.deny).toMatch(/1 remote commit lost/)
+    expect(argv0.length).toBeGreaterThan(0)
+    expect(argv0.every(a => a.endsWith('C:\\Program Files\\Git\\cmd\\git.exe'))).toBe(true)
+  })
+
+  test('on Windows without Git, a force push says it cannot preview and runs no git', async ($, on) => {
+    const argv0: string[] = []
+    resetBandOrder()
+    resetHostTools()
+    mock.clock(on)
+    on('env.get', (_$: any, e: any) => ({ value: e.name === 'OS' ? 'Windows_NT' : undefined }) as any)
+    on('fs.exists', () => ({ value: false }) as any)
+    on('session.surfaces', () => ({ value: [] }) as any)
+    on('tool.call', () => ({ result: {}, text: 'ok' }) as any)
+    on('process.run', (_$: any, e: any) => {
+      argv0.push(e.argv[0])
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as any
+    })
+    const push: any = await $.tool.call({ tool: 'PowerShell', command: 'git push --force' } as any)
+    expect(push.deny).toMatch(/can't preview: Git not found/)
+    const migrate: any = await $.tool.call({ tool: 'Bash', command: 'npx prisma migrate deploy' } as any)
+    expect(migrate.deny).toMatch(/change the database schema/)
+    expect(argv0).toEqual([])
+  })
+
   test('reads PowerShell call operators, groups, assignments, line breaks and any case', () => {
     const targets = (command: string) => classifyPowerShell(command)?.targets
     expect(targets('& Remove-Item -Recurse x')).toEqual(['x'])
@@ -470,6 +524,27 @@ describe('blast-radius on Windows and in PowerShell', () => {
     expect(classifyPowerShell('Git push -f')?.risk).toBe('force-push')
     expect(classifyPowerShell('GIT.exe push --force')?.risk).toBe('force-push')
     expect(classifyPowerShell('& "C:\\Program Files\\Git\\cmd\\git.exe" push -f')?.risk).toBe('force-push')
+  })
+
+  test('reads escaped and doubled quotes inside PowerShell strings', () => {
+    const targets = (command: string) => classifyPowerShell(command)?.targets
+    expect(targets('Write-Host "say `"hi`""; Remove-Item foo -Recurse')).toEqual(['foo'])
+    expect(targets('Write-Host "say `"hi"; Remove-Item foo -Recurse')).toEqual(['foo'])
+    expect(targets('Write-Host "say ""hi"""; Remove-Item foo -Recurse')).toEqual(['foo'])
+    expect(targets("Write-Host 'it''s'; Remove-Item foo -Recurse")).toEqual(['foo'])
+    expect(targets('Remove-Item -Recurse "a `"b`" c"')).toEqual(['a "b" c'])
+    expect(targets("Remove-Item -Recurse 'a `b'")).toEqual(['a `b']) // no escapes in single quotes
+    expect(classifyPowerShell('Write-Host "rm -r foo; Remove-Item -Recurse x"')).toBeNull()
+  })
+
+  test('holds a delete fed by a recursive Get-ChildItem, and says the paths come from a pipeline', () => {
+    for (const command of ['Get-ChildItem -Recurse foo | Remove-Item -Force', 'ls -r foo | rm', 'gci -r | ri', 'gci -Rec | Where-Object { $_.x } | del', 'dir -Depth 2 | Remove-Item']) {
+      expect(classifyPowerShell(command)).toEqual({ risk: 'delete', targets: [], fromPipe: true })
+    }
+    expect(classifyPowerShell('gci -r | Measure-Object')).toBeNull()
+    expect(classifyPowerShell('gci foo | Remove-Item')).toBeNull()
+    expect(classifyPowerShell('gci -Recurse:$false foo | Remove-Item')).toBeNull()
+    expect(classifyPowerShell('gci -r foo; Remove-Item bar')).toBeNull() // another statement, not fed by it
   })
 
   test('splits PowerShell paths on unquoted commas only, and drops redirections', () => {

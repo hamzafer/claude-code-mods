@@ -65,7 +65,7 @@ claude plugin install blast-radius@claude-code-mods"><code><span class="ps" aria
 </section>
 <section aria-labelledby="how-h"><h2 id="how-h">How it behaves</h2>
 <ul class="notes">
-<li>Holds rm -r, git push --force and migrations (prisma, supabase, drizzle-kit, rails, alembic), and PowerShell&#x27;s Remove-Item -Recurse.</li>
+<li>Holds rm -r, git push --force and migrations (prisma, supabase, drizzle-kit, rails, alembic), and PowerShell&#x27;s Remove-Item -Recurse, or a delete fed by Get-ChildItem -Recurse.</li>
 <li>It doesn&#x27;t read deletes run through another command or a string: cmd /c rd /s, [IO.Directory]::Delete, iex or pwsh -c.</li>
 <li>Lists the files and size an rm would delete. A path with a shell variable other than ~ or $HOME shows &quot;can&#x27;t preview&quot; instead of a guess.</li>
 <li>Lists the remote commits a force push would drop.</li>
