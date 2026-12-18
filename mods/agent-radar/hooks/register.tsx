@@ -86,7 +86,8 @@ export const register: Register = on => {
     }
     const result = r.result as { backgroundTaskId?: string; backgroundOutputPath?: string } | undefined
     // Ctrl+B or a timeout moved it: the background line below takes over, with its start time.
-    const moved = fg && result?.backgroundTaskId ? (await read($, agents)).find(a => a.id === fg) : undefined
+    const moved = !!(fg && result?.backgroundTaskId)
+    const movedFrom = moved ? (await read($, agents)).find(a => a.id === fg) : undefined // gone if LIMIT dropped it
     if (fg && (r.deny || moved)) await update($, agents, list => list.filter(a => a.id !== fg)) // a denied call never ran: no line, no toast
     else if (fg) await settleForeground($, fg, r.isError ? 'failed' : 'done', r.isError ? 'exited with an error' : 'finished')
     if (r.deny || r.isError) return r
@@ -96,7 +97,7 @@ export const register: Register = on => {
     const command = e.command
     const { label, detail } = shellLabel(command, e.description)
     const id = `sh:${baseName(out)}`
-    const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: moved?.startedAt ?? Date.now(), tools: 0, last: 'running', detail, out, misses: 0 }
+    const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: movedFrom?.startedAt ?? Date.now(), tools: 0, last: 'running', detail, out, misses: 0 }
     await update($, agents, list => [one, ...list.filter(a => a.id !== id)].slice(0, LIMIT))
     return r
   })
