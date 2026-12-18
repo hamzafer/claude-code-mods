@@ -292,6 +292,8 @@ export function prArgs(shell: string): { pr?: string; repo?: string } | null {
     const repo = /^GH_REPO=([^"'$]+)$/.exec(word)?.[1]
     if (repo) named.repo = repo
     else if (/GH_(?:REPO|HOST)|(?:^|[^\w-])xargs$/.test(word)) return null
+    // env -i, env - or sudo after GH_REPO=: gh may run without it, so it is not the repo checked
+    else if (named.repo && /^(?:-i|-|--ignore-environment)$|(?:^|[^\w-])sudo$/.test(word)) return null
   }
   read(head.slice(gh + 1), false) // options before merge: gh -R o/r pr merge
   const inBacktick = (shell.slice(0, m.index + 1).match(/(?<!\\)\x60/g)?.length ?? 0) % 2 === 1

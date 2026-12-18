@@ -226,7 +226,7 @@ describe('merge-gate', () => {
     expect(read('env GH_REPO=o/r gh pr merge 42')).toEqual({ pr: '42', repo: 'o/r' })
     expect(read('GH_REPO="o/r" gh pr merge 42 -R x/y')).toEqual({ pr: '42', repo: 'x/y' })
     // Set earlier in the command, set to something unknown, or GH_HOST: can't tell
-    for (const command of ['export GH_REPO=o/r; gh pr merge 42', 'GH_REPO=o/r; gh pr merge 42', 'GH_REPO=$R gh pr merge 42', 'GH_HOST=ghe.io gh pr merge 42', 'unset GH_REPO && gh pr merge 42']) {
+    for (const command of ['export GH_REPO=o/r; gh pr merge 42', 'GH_REPO=o/r; gh pr merge 42', 'GH_REPO=$R gh pr merge 42', 'GH_HOST=ghe.io gh pr merge 42', 'unset GH_REPO && gh pr merge 42', 'GH_REPO=o/r env -i gh pr merge 42', 'GH_REPO=o/r sudo gh pr merge 42']) {
       expect([command, read(command)]).toEqual([command, null])
     }
     // A value with $( ), a heredoc or a backtick in it is one word, and the PR after it is read
