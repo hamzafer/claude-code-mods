@@ -1,14 +1,15 @@
 // Agent Radar: what are my subagents and background commands cooking?
 //   The band above the prompt has one live line per running subagent or background Bash
-//   command, and per agent CLI (codex exec, agy, grok…) run in the foreground: status, time and what it is doing right now; a finished one shows a check for
-//   30 s. A toast says when each finishes. /radar opens a pane with every one of them: a
+//   command, and per agent CLI (codex exec, agy, grok…) run in the foreground: status, time
+//   and what it is doing right now; a finished one shows a check for 30 s. A toast says when
+//   each finishes. /radar opens a pane with every one of them: a
 //   subagent's messages, a command's output tail.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { RadarAgent } from '../types'
 import { bandsFile, orderRows, parseOrder, stackBands } from './bands'
-import { OPEN_SH, TAILS_SH, agentOf, baseName, blocks, clean, outputPathOf, parseOpen, program, shellLabel, tailLines } from './watch'
+import { OPEN_SH, TAILS_SH, agentOf, asksOnly, baseName, blocks, clean, outputPathOf, parseOpen, program, shellLabel, tailLines } from './watch'
 
 const PANE = 'agent-radar'
 const SHOW_DONE_MS = 30_000 // a finished agent stays in the band this long
@@ -36,6 +37,7 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
+    await stopForeground($, () => true) // a call cut off by a restart or hot reload never settles
     await $.command.register({ name: 'radar', description: 'Show what each subagent and background command is doing, in the Agent Radar pane' }).catch(() => {}) // a name Claude Code already has is refused: start anyway
     for (const t of timers) t.cancel()
     timers = []
@@ -74,7 +76,7 @@ export const register: Register = on => {
   // A background Bash command: a line until its output file is no longer open.
   // An agent CLI (codex exec, agy, grok…) run in the foreground: a line while the call runs.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const fg = e.run_in_background ? undefined : await foreground($, e.command, e.description)
+    const fg = e.run_in_background ? undefined : await foreground($, e.command, e.description, e.agentId)
     let r: Awaited<ReturnType<typeof next>>
     try {
       r = await next(e)
@@ -83,10 +85,10 @@ export const register: Register = on => {
       throw err
     }
     const result = r.result as { backgroundTaskId?: string; backgroundOutputPath?: string } | undefined
-    if (fg) {
-      if (result?.backgroundTaskId) await update($, agents, list => list.filter(a => a.id !== fg)) // Ctrl+B or a timeout moved it: the background line below takes over
-      else await settleForeground($, fg, r.deny || r.isError ? 'failed' : 'done', r.deny ? 'denied' : r.isError ? 'exited with an error' : 'finished')
-    }
+    // Ctrl+B or a timeout moved it: the background line below takes over, with its start time.
+    const moved = fg && result?.backgroundTaskId ? (await read($, agents)).find(a => a.id === fg) : undefined
+    if (fg && (r.deny || moved)) await update($, agents, list => list.filter(a => a.id !== fg)) // a denied call never ran: no line, no toast
+    else if (fg) await settleForeground($, fg, r.isError ? 'failed' : 'done', r.isError ? 'exited with an error' : 'finished')
     if (r.deny || r.isError) return r
     if (!e.run_in_background && !result?.backgroundTaskId) return r // it ran in the foreground (or Ctrl+B / a timeout moved it)
     const out = outputPathOf(r.text, result)
@@ -94,13 +96,15 @@ export const register: Register = on => {
     const command = e.command
     const { label, detail } = shellLabel(command, e.description)
     const id = `sh:${baseName(out)}`
-    const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: Date.now(), tools: 0, last: 'running', detail, out, misses: 0 }
+    const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: moved?.startedAt ?? Date.now(), tools: 0, last: 'running', detail, out, misses: 0 }
     await update($, agents, list => [one, ...list.filter(a => a.id !== id)].slice(0, LIMIT))
     return r
   })
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
+    // A foreground call this thread made that never settled (the host never answered): over now.
+    await stopForeground($, a => a.owner === e.agentId)
     if (e.agentId) {
       const id = e.agentId
       const failed = e.reason === 'error' || e.reason === 'aborted'
@@ -170,7 +174,7 @@ export const register: Register = on => {
           <Text dimColor wrap="truncate-end">{`$ ${clean(one.detail ?? '')}`}</Text>
           {one.out && <Text dimColor wrap="truncate-end">{`output: ${clean(one.out)}`}</Text>}
           <Text dimColor>{'─'.repeat(Math.max(10, e.props.bodyColumns - 2))}</Text>
-          {lines.length === 0 && <Text dimColor>No output yet.</Text>}
+          {lines.length === 0 && <Text dimColor>{isForeground(one) ? 'Ran in the foreground: its output is in the chat.' : 'No output yet.'}</Text>}
           {lines.map(l => (
             <Text wrap="truncate-end">{l}</Text>
           ))}
@@ -240,11 +244,11 @@ async function readBandOrder($: EngineInterface): Promise<string[]> {
 }
 
 // A line for an agent CLI run in the foreground; its id, or undefined for any other command.
-async function foreground($: EngineInterface, command: string, description?: string): Promise<string | undefined> {
-  if (!agentOf(command)) return undefined
+async function foreground($: EngineInterface, command: string, description?: string, owner?: string): Promise<string | undefined> {
+  if (!agentOf(command) || asksOnly(command)) return undefined
   const { label, detail } = shellLabel(command, description)
   const id = `fg:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-  const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: Date.now(), tools: 0, last: 'running', detail }
+  const one: RadarAgent = { id, kind: 'shell', description: label, type: 'shell', status: 'running', startedAt: Date.now(), tools: 0, last: 'running', detail, owner }
   await update($, agents, list => [one, ...list.filter(a => a.id !== id)].slice(0, LIMIT))
   return id
 }
@@ -253,6 +257,17 @@ async function settleForeground($: EngineInterface, id: string, status: 'done' |
   const list = await update($, agents, all => all.map(a => (a.id === id ? { ...a, status, last, endedAt: Date.now() } : a)))
   const one = list.find(a => a.id === id)
   if (one) $.ui.toast(`${status === 'done' ? '✓' : '✗'} ${one.description} ${status === 'done' ? 'done' : 'failed'} (${elapsed(one)})`)
+}
+
+// Still-running foreground lines that match: failed, "stopped". No toast: the chat already
+// shows the call ended, and a restart could otherwise toast every stale line at once.
+async function stopForeground($: EngineInterface, match: (a: RadarAgent) => boolean) {
+  const stale = (a: RadarAgent) => isForeground(a) && a.status === 'running' && match(a)
+  if ((await read($, agents)).some(stale)) await update($, agents, all => all.map(a => (stale(a) ? { ...a, status: 'failed', last: 'stopped', endedAt: Date.now() } : a)))
+}
+
+function isForeground(a: Pick<RadarAgent, 'id'>) {
+  return a.id.startsWith('fg:')
 }
 
 // Forgets the cached band order, for tests.

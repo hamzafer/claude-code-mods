@@ -1,8 +1,11 @@
 // Pure helpers for background Bash commands: labels, output paths and output tails.
 // Nothing here touches `$`, so the tests call it directly.
 
-// Where a command starts: after `;`, `&&`, `|`, `(`, then `timeout 900`, `nohup`, `FOO=1` and the like.
-const START = String.raw`(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:(?:timeout|nohup|nice|env|time|command)(?:\s+[-\w.=:]+)*\s+)?(?:\S*\/)?`
+// Where a command starts: after `;`, `&&`, `|`, `(`, then `FOO=1` and wrappers such as `timeout 900`
+// or `nohup`. A wrapper takes flags only (`env` also `FOO=1`, `timeout` one duration): `time ls grok`,
+// `env cat grok` and `command -v grok` run no agent.
+const WRAPPER = String.raw`(?:(?:nohup|time)(?:\s+-[\w-]+)*|command(?:\s+-p)*|nice(?:\s+-n\s+-?\d+|\s+-[\w-]+)*|env(?:\s+-u\s+\w+|\s+-[\w-]+|\s+\w+=\S*)*|timeout(?:\s+-[sk]\s+\w+|\s+-[\w=-]+)*\s+\d+(?:\.\d+)?[smhd]?)\s+`
+const START = String.raw`(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:${WRAPPER})*(?:\S*\/)?`
 const AGENT = new RegExp(`${START}(?:(codex)\\s+exec|(opencode)\\s+run|(cursor-agent|agy|grok|crush|copilot|qwen|cline|omp|hermes))(?=\\s|$)`)
 const MODEL = /(?:^|\s)(?:--model|-m)(?:\s+|=)["']?(\w[\w.:/-]*)/
 const CODEX_MODEL = /\s-c\s+["']?model\s*=\s*\\?["']?([\w.:/-]+)/
@@ -11,16 +14,30 @@ const MAX_COMMAND = 4096 // the agent CLI and its --model come early; a huge com
 
 // The agent CLI a shell command runs and its `--model`, or undefined for any other command.
 export function agentOf(full: string): { agent: string; model?: string } | undefined {
+  const found = agentPart(full)
+  if (!found) return undefined
+  const model = MODEL.exec(bare(found.part))?.[1] ?? CODEX_MODEL.exec(found.part)?.[1]
+  return { agent: found.agent, model }
+}
+
+// An agent CLI asked only for its version or help (`grok --version`): it runs no agent.
+export function asksOnly(full: string): boolean {
+  const found = agentPart(full)
+  return !!found && /(?:^|\s)(?:--version|--help|-h|-V)(?=\s|$)/.test(bare(found.part))
+}
+
+// The agent a command runs, and its part of the command line (up to the next `&&`, `|`, `;`).
+function agentPart(full: string): { agent: string; part: string } | undefined {
   const command = full.slice(0, MAX_COMMAND)
   const m = AGENT.exec(command)
-  if (!m) return undefined
-  const agent = m[1] ?? m[2] ?? m[3]
-  if (!agent) return undefined
-  const part = command.slice(m.index).split(/\s*(?:&&|\|\||;|\|(?!&))\s*/)[0]!
-  // A quoted prompt may mention --model: look past quoted strings, except as a flag's own value.
-  const bare = part.replace(/(?<!(?:--model|-m)[\s=])(["'])(?:(?!\1).)*\1/g, ' _ ')
-  const model = MODEL.exec(bare)?.[1] ?? CODEX_MODEL.exec(part)?.[1]
-  return { agent, model }
+  const agent = m && (m[1] ?? m[2] ?? m[3])
+  if (!m || !agent) return undefined
+  return { agent, part: command.slice(m.index).split(/\s*(?:&&|\|\||;|\|(?!&))\s*/)[0]! }
+}
+
+// A quoted prompt may mention --model or --help: look past quoted strings, except as --model's own value.
+function bare(part: string) {
+  return part.replace(/(?<!(?:--model|-m)[\s=])(["'])(?:(?!\1).)*\1/g, ' _ ')
 }
 
 // What the band calls a background shell: the agent and model it runs, else the Bash
