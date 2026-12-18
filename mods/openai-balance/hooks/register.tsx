@@ -412,7 +412,7 @@ async function adminKey($: EngineInterface) {
     return r && r.exitCode === 0 ? r.stdout.trim() : ''
   }
   // $.env.get, not `printenv`: Windows has no printenv.
-  const k = configKey || ((await $.env.get('OPENAI_ADMIN_KEY')) ?? '').trim() || (await run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']))
+  const k = configKey || ((await $.env.get('OPENAI_ADMIN_KEY').catch(() => undefined)) ?? '').trim() || (await run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']))
   if (!k.startsWith('sk-admin-')) throw new NoKey()
   return (key = k)
 }
