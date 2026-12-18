@@ -17,8 +17,8 @@ const held = atom({ plugin: 'blast-radius', key: 'held' } as const, null as Held
 
 // How each shell tool's command is read; any other tool passes through.
 const READERS = new Map<string, (command: string) => Risk | null>([
-  ['Bash', command => classify(command)],
-  ['PowerShell', command => classifyPowerShell(command)],
+  ['Bash', classify],
+  ['PowerShell', classifyPowerShell],
 ])
 
 let bandOrder: Promise<string[]> | undefined // read once per session: restart to apply

@@ -18,7 +18,7 @@ const PS_TAKES_VALUE_PREFIX = ['include', 'exclude', 'filter', 'credential', 'st
 export function classifyPowerShell(command: string): Risk | null {
   let cwd: string | undefined
   // With quotes, '$HOME' is literal in PowerShell and '~' depends on the parameter: as in classify, report, don't expand.
-  const quoted = /['"]/.test(command) ? { hasQuotes: true } : {}
+  const quoted = /['"‘’‚‛“”„]/.test(command) ? { hasQuotes: true } : {}
   const listedRecursively = new Set<number>() // pipelines that start with a recursive listing
   for (const statement of psStatements(command)) {
     const words = psCommand(statement.words)
@@ -106,6 +106,18 @@ type PsWord = string[]
 // pipe: its place in a pipeline, 0 for the first command. pipeline: which pipeline it is in.
 type PsStatement = { words: PsWord[]; pipe: number; pipeline: number }
 type Redirect = { redirect: 'to-next' | 'done' }
+// A string being read. here: a here-string, @" to a line starting "@. leads: it began its word.
+type Quote = { kind: "'" | '"'; here: boolean; leads: boolean }
+// The words around a group. resume: the string a $( ) inside it interrupted, read on after the ).
+type Frame = { words: (PsWord | Redirect)[]; word: PsWord | null; pipe: number; pipeline: number; resume?: Quote }
+
+// PowerShell reads typographic quotes as their plain kind, opening or closing.
+function quoteKind(c: string | undefined): "'" | '"' | null {
+  if (c === undefined) return null
+  if ("'‘’‚‛".includes(c)) return "'"
+  if ('"“”„'.includes(c)) return '"'
+  return null
+}
 
 // The statements of a PowerShell command, quote-aware. Those inside ( ) and { } come out on their own, the
 // group itself standing in its statement as `$(…)`, which the preview can't resolve. Redirections are dropped.
@@ -117,13 +129,14 @@ function psStatements(command: string): PsStatement[] {
 
 class StatementReader {
   private statements: PsStatement[] = []
-  private outer: { words: (PsWord | Redirect)[]; word: PsWord | null; pipe: number; pipeline: number }[] = []
+  private outer: Frame[] = []
   private words: (PsWord | Redirect)[] = []
   private word: PsWord | null = null
   private pipe = 0
   private pipeline = 0
   private pipelines = 0
   private isListOpen = false // after a comma, the next word continues this one: `a, b`
+  private stringEnd = -1 // where a string that began its word ended: `'a'#` starts a comment there
   private i = 0
   private command: string
 
@@ -138,7 +151,12 @@ class StatementReader {
   step() {
     const c = this.command[this.i]!
     const two = this.command.slice(this.i, this.i + 2)
-    if (c === "'" || c === '"') this.quoted(c)
+    const kind = quoteKind(c)
+    const here = this.word === null ? /^@(['"‘’‚‛“”„])[ \t]*\r?\n/.exec(this.command.slice(this.i, this.i + 64)) : null
+    if (here) this.quoted({ kind: quoteKind(here[1])!, here: true, leads: true }, '', this.i + here[0].length)
+    else if (kind) this.quoted({ kind, here: false, leads: this.word === null }, '', this.i + 1)
+    else if (c === '#' && (this.word === null || this.i === this.stringEnd)) this.comment('#', '\n')
+    else if (two === '<#') this.comment('<#', '#>')
     else if (c === '`') this.escape()
     else if (two === '&&' || two === '||') this.endStatement(false, 2)
     else if (c === '\n' || c === ';') this.endStatement(false, 1)
@@ -169,22 +187,31 @@ class StatementReader {
     return this.statements
   }
 
-  // A quoted string, up to its closing quote. In "…", a backtick escapes the next character; in both, a doubled quote is one quote.
-  private quoted(quote: string) {
+  // A string from i, up to its closing quote, text read so far. In "…", a backtick escapes the next character and
+  // $( ) is read as a group, so its commands are read too and its quotes don't end the string. Outside a
+  // here-string, a doubled quote is one quote.
+  private quoted(quote: Quote, text: string, i: number) {
     const { command } = this
-    let text = ''
-    let i = this.i + 1
     while (i < command.length) {
       const c = command[i]!
-      if (c === '`' && quote === '"') {
+      if (quote.here ? command[i - 1] === '\n' && quoteKind(c) === quote.kind && command[i + 1] === '@' : quoteKind(c) === quote.kind) {
+        if (!quote.here && quoteKind(command[i + 1]) === quote.kind) {
+          text += c
+          i += 2
+          continue
+        }
+        i += quote.here ? 2 : 1
+        if (quote.leads) this.stringEnd = i
+        break
+      }
+      if (quote.kind === '"' && c === '`') {
         text += command[i + 1] ?? ''
         i += 2
-      } else if (c === quote && command[i + 1] === quote) {
-        text += quote
-        i += 2
-      } else if (c === quote) {
-        i++
-        break
+      } else if (quote.kind === '"' && c === '$' && command[i + 1] === '(') {
+        this.add(text)
+        this.i = i + 1
+        this.openGroup(quote)
+        return
       } else {
         text += c
         i++
@@ -192,6 +219,13 @@ class StatementReader {
     }
     this.add(text)
     this.i = i
+  }
+
+  // A comment, `#` to the line break (left to end the statement) or `<#` to `#>`.
+  private comment(open: string, close: string) {
+    this.endWord()
+    const at = this.command.indexOf(close, this.i + open.length)
+    this.i = at < 0 ? this.command.length : close === '\n' ? at : at + close.length
   }
 
   // An escape; before a line break it continues the line.
@@ -202,8 +236,8 @@ class StatementReader {
     this.i += isBreak ? isBreak[0].length : 2
   }
 
-  private openGroup() {
-    this.outer.push({ words: this.words, word: this.word, pipe: this.pipe, pipeline: this.pipeline })
+  private openGroup(resume?: Quote) {
+    this.outer.push({ words: this.words, word: this.word, pipe: this.pipe, pipeline: this.pipeline, resume })
     this.words = []
     this.word = null
     this.pipe = 0
@@ -214,13 +248,16 @@ class StatementReader {
   private closeGroup() {
     this.endStatement(false, 1)
     if (this.outer.length > 0) {
-      this.restore()
+      const { resume } = this.restore()
       this.add('$(…)')
+      if (resume) this.quoted(resume, '', this.i)
     }
   }
 
   private restore() {
-    ;({ words: this.words, word: this.word, pipe: this.pipe, pipeline: this.pipeline } = this.outer.pop()!)
+    const frame = this.outer.pop()!
+    ;({ words: this.words, word: this.word, pipe: this.pipe, pipeline: this.pipeline } = frame)
+    return frame
   }
 
   // 2>$null, *>&1, > log: a stream number before it belongs to the redirection.

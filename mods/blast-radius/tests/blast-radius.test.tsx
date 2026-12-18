@@ -537,6 +537,37 @@ describe('blast-radius on Windows and in PowerShell', () => {
     expect(classifyPowerShell('Write-Host "rm -r foo; Remove-Item -Recurse x"')).toBeNull()
   })
 
+  test('skips PowerShell comments, and a quote in one opens no string', () => {
+    const targets = (command: string) => classifyPowerShell(command)?.targets
+    expect(targets("Write-Host hi # don't\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(targets("<# it's #> Remove-Item -Recurse x")).toEqual(['x'])
+    expect(targets("<# it's\n#>\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(classifyPowerShell('Remove-Item x # -Recurse')).toBeNull() // runs without -Recurse
+    expect(classifyPowerShell('# Remove-Item -Recurse x')).toBeNull()
+    expect(targets('Remove-Item -Recurse a#b')).toEqual(['a#b']) // # inside a word is not a comment
+  })
+
+  test('reads a PowerShell here-string as one string, up to the line that closes it', () => {
+    const targets = (command: string) => classifyPowerShell(command)?.targets
+    expect(targets('$x = @"\nhe said "hi\n"@\nRemove-Item -Recurse x')).toEqual(['x'])
+    expect(targets("$x = @'\nit's\n'@\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(classifyPowerShell("$x = @'\nRemove-Item -Recurse x\n'@")).toBeNull()
+  })
+
+  test('reads typographic quotes as the plain quotes PowerShell takes them for', () => {
+    const targets = (command: string) => classifyPowerShell(command)?.targets
+    expect(targets("Write-Host 'x’; Remove-Item -Recurse x")).toEqual(['x'])
+    expect(targets('Write-Host “a”; Remove-Item -Recurse x')).toEqual(['x'])
+    expect(targets('Remove-Item -Recurse ‘a b’')).toEqual(['a b'])
+  })
+
+  test('reads $( ) in a PowerShell string as commands, its quotes leaving the string open', () => {
+    const targets = (command: string) => classifyPowerShell(command)?.targets
+    expect(targets(`Write-Host "$('"')"; Remove-Item -Recurse x`)).toEqual(['x'])
+    expect(targets('Write-Host "$(")")"; Remove-Item -Recurse x')).toEqual(['x'])
+    expect(targets('Write-Host "$(Remove-Item foo -Recurse)"')).toEqual(['foo'])
+  })
+
   test('holds a delete fed by a recursive Get-ChildItem, and says the paths come from a pipeline', () => {
     for (const command of ['Get-ChildItem -Recurse foo | Remove-Item -Force', 'ls -r foo | rm', 'gci -r | ri', 'gci -Rec | Where-Object { $_.x } | del', 'dir -Depth 2 | Remove-Item']) {
       expect(classifyPowerShell(command)).toEqual({ risk: 'delete', targets: [], fromPipe: true })
