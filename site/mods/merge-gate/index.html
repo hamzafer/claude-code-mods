@@ -67,6 +67,7 @@ claude plugin install merge-gate@claude-code-mods"><code><span class="ps" aria-h
 <section aria-labelledby="how-h"><h2 id="how-h">How it behaves</h2>
 <ul class="notes">
 <li>If CI or the review is missing, it asks you: Hold or Merge anyway. With no one to answer, it holds.</li>
+<li>It checks the PR the merge names, by number, URL, branch, -R or GH_REPO. A PR it can&#x27;t look up is held. gh api .../merge is not covered.</li>
 <li>Refuses a codex review that doesn&#x27;t set the one fixed model. Change the model in hooks/register.tsx to yours.</li>
 <li>Refuses a second review of the same PR, and any codex exec.</li>
 <li>Refuses any review while ~/.codex/config.toml points at a local Ollama server.</li>

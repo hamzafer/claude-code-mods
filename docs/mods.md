@@ -327,6 +327,8 @@ A Claude Code hook that holds `gh pr merge` until CI and a Codex review pass.
 - Holds `gh pr merge` until CI is green and Codex reviewed the PR once
 - If either is missing, it asks you: **Hold** or **Merge anyway**
 - With no one to answer, it holds
+- It checks the PR the merge names: by number, URL, branch, `-R` or `GH_REPO`. A PR it can't look up (a variable, `xargs`) is held
+- `gh api .../merge` is not covered
 - Refuses a `codex review` that doesn't set `-c 'model="gpt-5.6-luna"'`. Reviews run on this one fixed model, so change it in `hooks/register.tsx` to yours
 - Refuses a second review of the same PR
 - The PR is the one checked out where the review runs. `cd <worktree> && codex review ...` counts for that worktree's PR, or its branch before it has a PR

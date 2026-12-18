@@ -1,13 +1,12 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { bare, cdTargets, countChecks, isOllama, prArgs, resetBandOrder, resolveDir } from '../hooks/register'
+import { bare, cdTargets, commandWords, countChecks, isOllama, prArgs, resetBandOrder, resolveDir } from '../hooks/register'
 
 const LUNA_REVIEW = `codex review -c 'model="gpt-5.6-luna"' --base main --title "Add mods"`
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 140 } }
 
-// A folder git and gh know: its main checkout, its branch and that branch's open PR (if any), and
-// what `gh repo view` prints there if not github.com<repo> ('' for an error).
-type Dir = { repo: string; branch: string; pr?: number; repoView?: string }
+// A folder git and gh know: its main checkout, its branch and that branch's open PR (if any).
+type Dir = { repo: string; branch: string; pr?: number }
 
 // Stands for the engine beneath the mod: a repo with PR #42, its checks, the Codex config, a dialog.
 // With `dirs`, git and gh answer for the folder they run in (session folder `cwd`, /repo by default).
@@ -56,14 +55,12 @@ function engine(
       if (!d) return ok('', 128) // not a git repo
       if (argv.startsWith('git rev-parse')) return ok(`${d.repo}/.git\n`)
       if (argv.startsWith('git branch')) return ok(`${d.branch}\n`)
-      if (argv.startsWith('gh repo view')) return d.repoView === undefined ? ok(JSON.stringify({ url: `https://github.com${d.repo}` })) : ok(d.repoView, d.repoView ? 0 : 1)
       if (argv.startsWith('gh pr view')) {
         return d.pr ? ok(JSON.stringify({ number: d.pr, title: `PR ${d.pr}`, headRefName: d.branch, state: 'OPEN', url: `https://github.com${d.repo}/pull/${d.pr}` })) : ok('', 1)
       }
     }
     if (argv.startsWith('git rev-parse')) return ok('/repo\n')
     if (argv.startsWith('git branch')) return ok('feat/mods\n')
-    if (argv.startsWith('gh repo view')) return ok(JSON.stringify({ url: 'https://github.com/me/repo' }))
     if (argv.startsWith('gh pr view')) return ok(JSON.stringify({ number: 42, title: 'Add mods', headRefName: 'feat/mods', state: 'OPEN', url: 'https://github.com/me/repo/pull/42' }))
     if (argv.startsWith('gh pr checks')) return ok(JSON.stringify(opts.checks ?? [{ name: 'test', bucket: 'pass' }]), 1)
     return ok('')
@@ -131,11 +128,11 @@ describe('merge-gate', () => {
     expect((await review(`bash -lc 'cd wt/a && ${LUNA_REVIEW.replace(/'/g, '')}' #`)).deny).toMatch(/one pass per PR/)
     expect((await review(`${'cd wt && cd .. && '.repeat(10)}cd wt/b && `)).deny).toMatch(/one pass per PR/)
     expect([...store.keys()].filter(k => k.startsWith('codex:')).sort()).toEqual([
-      'codex:/code/mods#7',
-      'codex:/code/mods#8',
       'codex:/code/mods@/code/mods/wt/d',
       'codex:/code/mods@/code/mods/wt/e',
       'codex:/code/mods@fix-c',
+      'codex:https://github.com/code/mods/pull/7',
+      'codex:https://github.com/code/mods/pull/8',
     ])
     expect(ran.length).toBe(5)
   })
@@ -166,7 +163,7 @@ describe('merge-gate', () => {
     expect((await review('../mods/wt/a')).deny).toBeUndefined()
     expect((await review('/code/mods/wt/b')).deny).toBeUndefined()
     expect((await review('/code/mods/wt/a')).deny).toMatch(/one pass per PR/)
-    expect([...store.keys()].filter(k => k.startsWith('codex:')).sort()).toEqual(['codex:/code/mods#7', 'codex:/code/mods#8'])
+    expect([...store.keys()].filter(k => k.startsWith('codex:')).sort()).toEqual(['codex:https://github.com/code/mods/pull/7', 'codex:https://github.com/code/mods/pull/8'])
     expect(ran.length).toBe(2)
   })
 
@@ -222,6 +219,60 @@ describe('merge-gate', () => {
     expect(bare('cat <<EOF && ls\nbody\nEOF')).toBe('cat  && ls\n')
   })
 
+  test('prArgs: GH_REPO, $( ) in a value, xargs and quoted names', () => {
+    const read = (command: string) => prArgs(bare(command))
+    // GH_REPO before gh names the repo; -R still wins, as in gh
+    expect(read('GH_REPO=o/r gh pr merge 42 --squash')).toEqual({ pr: '42', repo: 'o/r' })
+    expect(read('env GH_REPO=o/r gh pr merge 42')).toEqual({ pr: '42', repo: 'o/r' })
+    expect(read('GH_REPO="o/r" gh pr merge 42 -R x/y')).toEqual({ pr: '42', repo: 'x/y' })
+    // Set earlier in the command, set to something unknown, or GH_HOST: can't tell
+    for (const command of ['export GH_REPO=o/r; gh pr merge 42', 'GH_REPO=o/r; gh pr merge 42', 'GH_REPO=$R gh pr merge 42', 'GH_HOST=ghe.io gh pr merge 42', 'unset GH_REPO && gh pr merge 42']) {
+      expect([command, read(command)]).toEqual([command, null])
+    }
+    // A value with $( ), a heredoc or a backtick in it is one word, and the PR after it is read
+    expect(read(`gh pr merge --squash --body "$(cat <<'EOF'\nShip it\nEOF\n)" 42`)).toEqual({ pr: '42' })
+    expect(read('gh pr merge --squash -t "$(git log -1 --format=%s)" 42')).toEqual({ pr: '42' })
+    expect(read('gh pr merge -b "$(echo "a; b) c")" 42 && ls')).toEqual({ pr: '42' })
+    expect(read('gh pr merge -t `git log -1` 42')).toEqual({ pr: '42' })
+    expect(read('echo `gh pr merge 42` 7')).toEqual({ pr: '42' })
+    expect(read('gh pr merge --body-file <(echo x) 42')).toEqual({ pr: '42' })
+    expect(read('gh pr merge fix-x>log')).toEqual({ pr: 'fix-x' })
+    // Run by xargs: the PR comes from stdin
+    for (const command of ['echo 42 | xargs gh pr merge --squash', 'xargs -I{} gh pr merge {}', 'ls | xargs -n1 gh pr merge']) {
+      expect([command, read(command)]).toEqual([command, null])
+    }
+    // A quoted name is read as gh reads it
+    expect(read('gh pr merge "fix-x" --squash')).toEqual({ pr: 'fix-x' })
+    expect(read(`gh pr merge 'https://github.com/o/r/pull/9'`)).toEqual({ pr: 'https://github.com/o/r/pull/9' })
+    expect(read('gh pr merge 42 -R "o/r"')).toEqual({ pr: '42', repo: 'o/r' })
+    expect(read('gh pr merge "$PR"')).toEqual({ pr: '""' }) // a variable: gh pr view can't find it, so held
+    expect(commandWords('a "b c" (d e) `f g`; h')).toEqual(['a', '"b c"', '(d e)', '`f g`'])
+    expect(commandWords('a 2>&1 > log b &> x c', false)).toEqual(['a', 'b', 'c'])
+    expect(commandWords('a "(b c" d')).toBeNull() // left open: can't tell
+  })
+
+  test('merge: a PR named by GH_REPO is checked; one from xargs, an export or an open quote is held', async ($, on) => {
+    const dirs: Record<string, Dir> = { '/repo': { repo: '/repo', branch: 'main' } }
+    const theirs = 'https://github.com/o/r/pull/42'
+    const { ran } = engine(on, { dirs, prs: { '42 -R o/r': theirs, '42': 'https://github.com/repo/pull/42' }, checks: [{ name: 'lint', bucket: 'fail' }] })
+    await start($)
+    for (const command of ['GH_REPO=o/r gh pr merge 42', 'env GH_REPO=o/r gh pr merge --squash 42']) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect([command, r.deny]).toEqual([command, 'merge-gate: held the merge of PR #42: CI has 1 failing (lint); Codex has not reviewed it. Finish those first (failed CI: /gate rerun).'])
+    }
+    const held = [
+      'export GH_REPO=o/r; gh pr merge 42',
+      'echo 42 | xargs gh pr merge --squash',
+      'xargs -I{} gh pr merge {} < prs.txt',
+      `gh pr merge --squash --body "$(cat <<'EOF'\nShip it\nEOF\n)" --repo o/r`,
+    ]
+    for (const command of held) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect([command, /^merge-gate: could not find the PR/.test(r.deny ?? '')]).toEqual([command, true])
+    }
+    expect(ran).toEqual([])
+  })
+
   test('a long command is still read quickly', async ($, on) => {
     engine(on)
     for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000)]) {
@@ -268,7 +319,7 @@ describe('merge-gate', () => {
       ['codex --full-auto exec x', /review only/],
       ...forms('codex review --base main').map(c => [c, /gpt-5\.6-luna only/] as [string, RegExp]),
       ['codex -c k=v review --base main', /gpt-5\.6-luna only/],
-      ...forms('gh pr merge 42 --squash').map(c => [c, /held the merge of PR #42/] as [string, RegExp]),
+      ...forms('gh pr merge 42 --squash').map(c => [c, c.startsWith('xargs') ? /could not find the PR/ : /held the merge of PR #42/] as [string, RegExp]),
       ['gh -R owner/repo pr merge 42', /held the merge/],
       ['gh pr merge --squash 42', /held the merge of PR #42/],
     ]
@@ -335,12 +386,11 @@ describe('merge-gate', () => {
   test('merge: a Codex review counts for its own PR, not a PR of the same number in another repo', async ($, on) => {
     const dirs: Record<string, Dir> = {
       '/repo': { repo: '/repo', branch: 'fix-a', pr: 42 }, // this repo's PR #42
-      '/repo/wt/x': { repo: '/repo', branch: 'fix-x', pr: 7, repoView: '' }, // gh repo view fails
-      '/repo/wt/y': { repo: '/repo', branch: 'fix-y', pr: 8, repoView: 'not json' },
+      '/code/r': { repo: '/o/r', branch: 'fix-x', pr: 42 }, // a checkout of o/r, on its PR #42
     }
     const ours = 'https://github.com/repo/pull/42'
     const theirs = 'https://github.com/o/r/pull/42'
-    const prs = { '42': ours, [ours]: ours, '42 -R o/r': theirs, [theirs]: theirs, '7': 'https://github.com/repo/pull/7', '8': 'https://github.com/repo/pull/8' }
+    const prs = { '42': ours, [ours]: ours, '42 -R o/r': theirs, [theirs]: theirs }
     const { ran } = engine(on, { dirs, prs, checks: [] }) // CI green everywhere
     await start($)
     await $.tool.call({ tool: 'Bash', command: LUNA_REVIEW } as any) // reviews #42 here
@@ -348,15 +398,12 @@ describe('merge-gate', () => {
       const r: any = await $.tool.call({ tool: 'Bash', command } as any)
       expect([command, r.deny]).toEqual([command, 'merge-gate: held the merge of PR #42: Codex has not reviewed it. Finish those first.'])
     }
-    // When gh can't say which repo the folder is, the review is not counted either
-    for (const [dir, n] of [['wt/x', 7], ['wt/y', 8]] as const) {
-      await $.tool.call({ tool: 'Bash', command: `cd ${dir} && ${LUNA_REVIEW}` } as any)
-      const r: any = await $.tool.call({ tool: 'Bash', command: `cd ${dir} && gh pr merge ${n}` } as any)
-      expect([dir, r.deny]).toEqual([dir, `merge-gate: held the merge of PR #${n}: Codex has not reviewed it. Finish those first.`])
-    }
     await $.tool.call({ tool: 'Bash', command: 'gh pr merge 42' } as any)
     await $.tool.call({ tool: 'Bash', command: `gh pr merge ${ours}` } as any)
-    expect(ran).toEqual([LUNA_REVIEW, `cd wt/x && ${LUNA_REVIEW}`, `cd wt/y && ${LUNA_REVIEW}`, 'gh pr merge 42', `gh pr merge ${ours}`])
+    // A review run in a checkout of o/r counts for o/r's PR, however the merge names it
+    await $.tool.call({ tool: 'Bash', command: `cd /code/r && ${LUNA_REVIEW}` } as any)
+    await $.tool.call({ tool: 'Bash', command: 'gh -R o/r pr merge 42' } as any)
+    expect(ran).toEqual([LUNA_REVIEW, 'gh pr merge 42', `gh pr merge ${ours}`, `cd /code/r && ${LUNA_REVIEW}`, 'gh -R o/r pr merge 42'])
   })
 
   test('merge is held when CI fails and Codex has not run', async ($, on) => {
