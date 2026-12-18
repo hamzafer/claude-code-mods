@@ -34,9 +34,8 @@ export const register: Register = (on, options) => {
   // The call holding the pane now. Checked and claimed in one step, so two waiting calls can't both take it.
   let holder: string | null = null
 
-  // No { tool } matcher: one matcher names one tool, and both shells run commands.
-  on('tool.call', async ($, e, next) => {
-    const command = (e as unknown as { command?: unknown }).command
+  on('tool.call', { tool: /^(Bash|PowerShell)$/ }, async ($, e, next) => {
+    const command = 'command' in e ? e.command : undefined
     const reader = READERS.get(e.tool)
     if (!reader || typeof command !== 'string') return next(e)
     const found = reader(command)
@@ -116,7 +115,10 @@ export const register: Register = (on, options) => {
       // If the hold failed partway, don't leave its command blocking the next call.
       await update($, held, h => (h && h.id === e.tool_use_id ? null : h)).catch(() => {})
     }
-  })
+  }).catch(($, e, next) =>
+    // Fail closed: a hold that throws or outruns the hook's time limit cancels the command, never lets it run unheld.
+    next.called ? next(e) : { deny: 'blast-radius: could not hold this command to show what it would change, so it was cancelled. Ask the user to run it themselves.' },
+  )
 
   // The hook's loop picks the press up.
   const decide = (id: string, decision: 'proceed' | 'cancel') => {
@@ -223,11 +225,12 @@ const PS_DELETE = new Set(['remove-item', 'rm', 'ri', 'del', 'erase', 'rd', 'rmd
 const PS_CD = new Set(['cd', 'set-location', 'sl', 'chdir', 'push-location', 'pushd'])
 // Remove-Item parameters, and common ones, whose value is not a path to delete.
 const PS_TAKES_VALUE = new Set([
-  '-include', '-exclude', '-filter', '-credential', '-stream',
-  '-erroraction', '-ea', '-warningaction', '-wa', '-informationaction', '-infa', '-progressaction', '-proga',
-  '-errorvariable', '-ev', '-warningvariable', '-wv', '-informationvariable', '-iv',
-  '-outvariable', '-ov', '-outbuffer', '-ob', '-pipelinevariable', '-pv',
+  'erroraction', 'ea', 'warningaction', 'wa', 'informationaction', 'infa', 'progressaction', 'proga',
+  'errorvariable', 'ev', 'warningvariable', 'wv', 'informationvariable', 'iv',
+  'outvariable', 'ov', 'outbuffer', 'ob', 'pipelinevariable', 'pv',
 ])
+// The same, matched by any prefix PowerShell accepts (-Ex for -Exclude).
+const PS_TAKES_VALUE_PREFIX = ['include', 'exclude', 'filter', 'credential', 'stream']
 
 // The same for a PowerShell command: Remove-Item (or an alias) with -Recurse, a force push, a migration.
 // Paths come back with forward slashes, as Git Bash reads them.
@@ -235,40 +238,169 @@ export function classifyPowerShell(command: string): Risk | null {
   let cwd: string | undefined
   // With quotes, '$HOME' is literal in PowerShell and '~' depends on the parameter: as in classify, report, don't expand.
   const quoted = /['"]/.test(command) ? { hasQuotes: true } : {}
-  for (const part of command.split(/&&|\|\||;|\n/)) {
-    const segments = part.split('|')
-    for (let s = 0; s < segments.length; s++) {
-      const segment = segments[s]!
-      const words = psSplit(segment.trim())
-      const head = (words[0] ?? '').toLowerCase()
-      if (PS_CD.has(head)) {
-        const to = words.slice(1).find(w => !w.startsWith('-'))
-        if (to) cwd = slash(to)
-      }
-      if (PS_DELETE.has(head)) {
-        const args = words.slice(1)
-        // -Recurse, or any prefix of it down to -r, maybe with :$true
-        if (args.some(a => /^-r(e(c(u(r(s(e)?)?)?)?)?)?(:\$true)?$/i.test(a))) {
-          const targets: string[] = []
-          for (let i = 0; i < args.length; i++) {
-            const a = args[i]!
-            const inline = /^-(path|literalpath|lp|pspath):(.+)$/i.exec(a)
-            if (inline) targets.push(...inline[2]!.split(','))
-            else if (a.startsWith('-')) {
-              if (PS_TAKES_VALUE.has(a.toLowerCase())) i++ // skip its value too
-            } else targets.push(...a.split(','))
-          }
-          const paths = targets.filter(Boolean).map(slash)
-          return { risk: 'delete', cwd, targets: paths, ...quoted, ...(s > 0 && paths.length === 0 ? { fromPipe: true } : {}) }
-        }
-      }
-      if (head === 'git' && words.includes('push') && words.some(w => w === '-f' || w.startsWith('--force') || /^\+/.test(w))) {
-        return { risk: 'force-push', cwd }
-      }
-      if (MIGRATION.test(segment)) return { risk: 'migration', cwd }
+  for (const statement of psStatements(command)) {
+    const words = psCommand(statement.words)
+    const texts = words.map(w => w.join(','))
+    // Case doesn't matter, nor a module (Microsoft.PowerShell.Management\Remove-Item), a folder or .exe.
+    const head = (texts[0] ?? '').toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '')
+    if (PS_CD.has(head)) {
+      const to = texts.slice(1).find(w => !w.startsWith('-'))
+      if (to) cwd = slash(to)
     }
+    if (PS_DELETE.has(head)) {
+      const { isRecursive, targets } = removeItemArgs(words.slice(1))
+      if (isRecursive) {
+        const paths = targets.filter(Boolean).map(slash)
+        return { risk: 'delete', cwd, targets: paths, ...quoted, ...(statement.pipe > 0 && paths.length === 0 ? { fromPipe: true } : {}) }
+      }
+    }
+    if (head === 'git' && texts.includes('push') && texts.some(w => w === '-f' || w.startsWith('--force') || /^\+/.test(w))) {
+      return { risk: 'force-push', cwd }
+    }
+    if (MIGRATION.test(texts.join(' '))) return { risk: 'migration', cwd }
   }
   return null
+}
+
+// Whether Remove-Item's arguments recurse, and the paths they name. `-Recurse:$false` doesn't recurse.
+function removeItemArgs(args: PsWord[]) {
+  let isRecursive = false
+  const targets: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!
+    const param = /^-([a-z]+)(:?)/i.exec(word[0]!)
+    if (!param) {
+      targets.push(...word)
+      continue
+    }
+    const name = param[1]!.toLowerCase()
+    // A value after a colon: -Path:a,b in one word, or -Recurse: $true across two.
+    const value = !param[2] ? null : word[0] === param[0] && word.length === 1 ? (args[++i] ?? ['']) : [word[0]!.slice(param[0].length), ...word.slice(1)]
+    if ('recurse'.startsWith(name)) isRecursive = value === null || !/^(\$false|0|\$null)$/i.test(value.join(','))
+    else if (['lp', 'pspath'].includes(name) || 'path'.startsWith(name) || 'literalpath'.startsWith(name)) targets.push(...(value ?? []))
+    else if (value === null && (PS_TAKES_VALUE.has(name) || PS_TAKES_VALUE_PREFIX.some(p => name.length >= 2 && p.startsWith(name)))) i++ // skip its value too
+  }
+  return { isRecursive, targets }
+}
+
+// A word as PowerShell reads it: its pieces between unquoted commas, quotes dropped (`a,"b,c"` is a and b,c).
+type PsWord = string[]
+type PsStatement = { words: PsWord[]; pipe: number } // pipe: its place in a pipeline, 0 for the first command
+
+// The statements of a PowerShell command, quote-aware. Those inside ( ) and { } come out on their own, the
+// group itself standing in its statement as `$(…)`, which the preview can't resolve. Redirections are dropped.
+function psStatements(command: string): PsStatement[] {
+  const statements: PsStatement[] = []
+  const outer: { words: (PsWord | Redirect)[]; word: PsWord | null; pipe: number }[] = []
+  type Redirect = { redirect: 'to-next' | 'done' }
+  let words: (PsWord | Redirect)[] = []
+  let word: PsWord | null = null
+  let pipe = 0
+  let isListOpen = false // after a comma, the next word continues this one: `a, b`
+  const add = (text: string) => {
+    word ??= ['']
+    word[word.length - 1] += text
+    isListOpen = false
+  }
+  const endWord = () => {
+    if (word && !isListOpen) {
+      words.push(word)
+      word = null
+    }
+  }
+  const endStatement = (toPipe: boolean) => {
+    isListOpen = false
+    endWord()
+    const kept: PsWord[] = []
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!
+      if (!Array.isArray(w)) i += w.redirect === 'to-next' ? 1 : 0 // > log: drop the file it writes to too
+      else kept.push(w)
+    }
+    if (kept.length > 0) statements.push({ words: kept, pipe })
+    words = []
+    pipe = toPipe ? pipe + 1 : 0
+  }
+  let i = 0
+  while (i < command.length) {
+    const c = command[i]!
+    const two = command.slice(i, i + 2)
+    if (c === "'" || c === '"') {
+      const close = command.indexOf(c, i + 1)
+      add(command.slice(i + 1, close === -1 ? command.length : close))
+      i = close === -1 ? command.length : close + 1
+    } else if (c === '`') {
+      // An escape; before a line break it continues the line.
+      const isBreak = /^`\r?\n/.exec(command.slice(i, i + 3))
+      if (isBreak) endWord()
+      else add(command[i + 1] ?? '')
+      i += isBreak ? isBreak[0].length : 2
+    } else if (two === '&&' || two === '||') {
+      endStatement(false)
+      i += 2
+    } else if (c === '\n' || c === ';') {
+      endStatement(false)
+      i++
+    } else if (c === '|') {
+      endStatement(true)
+      i++
+    } else if (c === '(' || c === '{') {
+      outer.push({ words, word, pipe })
+      words = []
+      word = null
+      pipe = 0
+      i++
+    } else if (c === ')' || c === '}') {
+      endStatement(false)
+      const group = outer.pop()
+      if (group) {
+        ;({ words, word, pipe } = group)
+        add('$(…)')
+      }
+      i++
+    } else if (c === '>') {
+      // 2>$null, *>&1, > log: a stream number before it belongs to the redirection.
+      if (word && word.length === 1 && /^[\d*]$/.test(word[0]!)) word = null
+      else endWord()
+      const op = /^>>?(&\d)?/.exec(command.slice(i))![0]
+      i += op.length
+      if (op.includes('&') || i >= command.length || /\s/.test(command[i]!)) {
+        words.push({ redirect: op.includes('&') ? 'done' : 'to-next' }) // *>&1 writes to a stream; > log to the next word
+      } else {
+        while (i < command.length && !/[\s;|&(){}]/.test(command[i]!)) i++ // >log: the file joined to it
+        words.push({ redirect: 'done' })
+      }
+    } else if (c === '&') {
+      endWord()
+      words.push(['&']) // the call operator, or a trailing `&` that runs it in the background
+      i++
+    } else if (c === ',') {
+      if (!word) word = (words.length > 0 && Array.isArray(words[words.length - 1]) ? (words.pop() as PsWord) : [''])
+      word.push('')
+      isListOpen = true
+      i++
+    } else if (/\s/.test(c)) {
+      endWord()
+      i++
+    } else {
+      add(c)
+      i++
+    }
+  }
+  endStatement(false)
+  while (outer.length > 0) {
+    ;({ words, word, pipe } = outer.pop()!)
+    endStatement(false)
+  }
+  return statements
+}
+
+// The command a statement runs: without the call operator (& or .), an assignment ($null = …) or a trailing &.
+function psCommand(words: PsWord[]) {
+  let rest = words
+  if (rest.length > 2 && /^\$/.test(rest[0]!.join(',')) && /^[+\-*/]?=$/.test(rest[1]!.join(','))) rest = rest.slice(2)
+  if (rest[0]?.join(',') === '&' || rest[0]?.join(',') === '.') rest = rest.slice(1)
+  return rest.filter((w, i) => i === 0 || w.join(',') !== '&')
 }
 
 // What the command would touch, from the tools' own commands.
@@ -293,9 +425,11 @@ async function measure($: EngineInterface, found: Risk): Promise<Pick<HeldComman
   try {
     if (found.risk === 'delete') {
       if (found.fromPipe) return { summary: "can't preview: the paths come from a pipeline, check by hand", details: [] }
+      const targets = (found.targets ?? []).map(expand)
+      // No path named (only -Filter or -Include, which delete from the current folder): never "delete nothing".
+      if (targets.length === 0) return { summary: "can't preview: the command names no path, check by hand", details: [] }
       const { bash } = await hostTools($)
       if (!bash) return { summary: "can't preview: Git Bash not found, check by hand", details: [] }
-      const targets = (found.targets ?? []).map(expand)
       const unknown = targets.filter(t => unresolved.test(t))
       if (unknown.length > 0 || (cwd !== undefined && unresolved.test(cwd))) {
         const list = unknown.length > 0 ? unknown : [`cd ${found.cwd}`]
@@ -348,11 +482,6 @@ function split(text: string) {
   return (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(w => w.replace(/^["']|["']$/g, ''))
 }
 
-// PowerShell words: a quoted run stays inside its word (-LiteralPath:"C:\x y"), the quotes dropped.
-function psSplit(text: string) {
-  return (text.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []).map(w => w.replace(/["']/g, ''))
-}
-
 function slash(path: string) {
   return path.replace(/\\/g, '/')
 }
@@ -373,12 +502,15 @@ function size(kb: number) {
   return `${kb} KB`
 }
 
-// Where the preview's shell and the hold loop's sleep live on this host; null where there is none.
-type HostTools = { bash: string | null; sleep: string | null }
+// Where the preview's shell lives on this host, and the command the hold loop waits a quarter second with;
+// null where there is none.
+type HostTools = { bash: string | null; wait: string[] | null }
+const POSIX_TOOLS: HostTools = { bash: 'bash', wait: ['sleep', '0.25'] }
+const NO_TOOLS: HostTools = { bash: null, wait: null } // on Windows, never PATH's bash: it may be WSL's, or a bash.exe in the folder
 let hostToolsFound: Promise<HostTools> | undefined // looked up once per session
 
 function hostTools($: EngineInterface): Promise<HostTools> {
-  return (hostToolsFound ??= findHostTools($).catch(() => ({ bash: 'bash', sleep: 'sleep' })))
+  return (hostToolsFound ??= findHostTools($).catch(() => NO_TOOLS))
 }
 
 // Forgets the host tools found, for tests.
@@ -388,10 +520,10 @@ export function resetHostTools() {
 
 // Off Windows: bash and sleep from PATH. On Windows: Git for Windows' own bash.exe and sleep.exe by full
 // path, since PATH's `bash` is often WSL's launcher (C:\Windows\System32\bash.exe), which garbles the
-// preview's arguments, and `sleep` is no executable there at all.
+// preview's arguments, and `sleep` is no executable there at all. Without Git, Windows' own PowerShell waits.
 async function findHostTools($: EngineInterface): Promise<HostTools> {
-  // Windows gives every process OS=Windows_NT; macOS and Linux don't set it.
-  if ((await $.env.get('OS').catch(() => undefined)) !== 'Windows_NT') return { bash: 'bash', sleep: 'sleep' }
+  // Windows gives every process OS=Windows_NT; macOS and Linux don't set it. Past here, a failure finds nothing.
+  if ((await $.env.get('OS').catch(() => undefined)) !== 'Windows_NT') return POSIX_TOOLS
   const exists = (path: string) => $.fs.exists(path).catch(() => false)
   const pinned = await $.env.get('CLAUDE_CODE_GIT_BASH_PATH').catch(() => undefined) // Claude Code's own setting for Git Bash
   const programFiles = await $.env.get('ProgramFiles').catch(() => undefined)
@@ -410,18 +542,17 @@ async function findHostTools($: EngineInterface): Promise<HostTools> {
     if (!bash && (await exists(`${root}\\bin\\bash.exe`))) bash = `${root}\\bin\\bash.exe`
     if (!sleep && (await exists(`${root}\\usr\\bin\\sleep.exe`))) sleep = `${root}\\usr\\bin\\sleep.exe`
   }
-  return { bash, sleep }
+  if (sleep) return { bash, wait: [sleep, '0.25'] }
+  const powershell = `${(await $.env.get('SystemRoot').catch(() => undefined)) || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  const wait = (await exists(powershell)) ? [powershell, '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Milliseconds 250'] : null
+  return { bash, wait }
 }
 
 // A quarter-second wait. A process run doesn't count against the hook's time limit, and real time passes
-// while a test's clock stands still; $.clock.sleep only where there is no sleep to run. Never throws:
-// the loops check the signal themselves.
+// while a test's clock stands still. $.clock.sleep counts against it, so it is the last resort only: should
+// the hook overrun, its .catch cancels the command. Never throws: the loops check the signal themselves.
 async function pause($: EngineInterface, signal: AbortSignal) {
-  const { sleep } = await hostTools($)
-  try {
-    if (sleep) await $.process.run([sleep, '0.25'])
-    else await $.clock.sleep(250, { signal })
-  } catch {
-    await $.clock.sleep(250, { signal }).catch(() => {})
-  }
+  const { wait } = await hostTools($)
+  if (wait && (await $.process.run(wait).then(() => true, () => false))) return
+  await $.clock.sleep(250, { signal }).catch(() => {})
 }
