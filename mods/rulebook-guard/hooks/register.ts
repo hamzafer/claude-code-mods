@@ -97,7 +97,7 @@ export function bare(command: string) {
     .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(\n|$)/g, ' ')
     // One pass from the left, as the shell reads them: a ' inside "…" quotes nothing,
     // and an escaped character (\') opens no quote.
-    .replace(/\\[\s\S]|"(?:[^"\\]|\\.)*"|'[^']*'/g, m => (m[0] === '\\' ? m : m[0] + m[0]))
+    .replace(/\\[\s\S]|"(?:[^"\\]|\\.)*"|'[^']*'/g, m => (m[0] === '\\' ? m : m.charAt(0).repeat(2)))
 }
 
 // "a — b" and "a—b" both read "a, b".
