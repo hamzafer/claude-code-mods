@@ -53,7 +53,7 @@ Full descriptions, commands and setup notes are in [docs/mods.md](docs/mods.md).
 - 🔥 [**heatmap**](docs/mods.md#-heatmap): a GitHub-style grid of your Claude time
 - 💳 [**openai-balance**](docs/mods.md#-openai-balance): your OpenAI API credit (needs an Admin key)
 - 🪙 [**openrouter-balance**](docs/mods.md#-openrouter-balance): your OpenRouter credit and spend
-- 📡 [**agent-radar**](docs/mods.md#-agent-radar): one live line per subagent or shell
+- 📡 [**agent-radar**](docs/mods.md#-agent-radar): one live line per subagent, shell or agent CLI
 - 🔍 [**review-watch**](docs/mods.md#-review-watch): running code reviews, live
 - 🌐 [**browser-lanes**](docs/mods.md#-browser-lanes): whether this session has the browser
 - 🕌 [**prayer-times**](docs/mods.md#-prayer-times): the current prayer and the next
