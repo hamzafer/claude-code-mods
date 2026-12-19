@@ -67,27 +67,16 @@ export const register: Register = (on, options) => {
 
 
   // A /clear or a resume goes on with another conversation in this process, with no session.start:
-  // the old one's window and cache are left behind, and the new one is read as a session's start reads it.
+  // the old one's window and cache are left behind, and the new one shows from its first request.
   on('session.end', async ($, e, next) => {
-    const isNew = e.reason === 'clear' || e.reason === 'resume'
-    if (isNew) {
+    if (e.reason === 'clear' || e.reason === 'resume') {
       stop()
       ticket++ // a reading of the old conversation still in flight is dropped
       await update($, lastRequestAt, () => null)
       await update($, current, () => null)
       await update($, readings, () => [])
     }
-    const result = await next(e)
-    if (isNew) {
-      // The engine answers for the new conversation only once the end step's time bound has passed.
-      try {
-        const left = next.budget.remainingMs
-        $.clock.after(Number.isFinite(left) ? left : 0, () => void Promise.all([takeReading($), recallTtl($)]).catch(() => {}))
-      } catch {
-        // no clock: the first request shows it
-      }
-    }
-    return result
+    return next(e)
   })
 
   // A /compact empties the window without a turn ending. The engine installs the compacted
@@ -112,6 +101,10 @@ export const register: Register = (on, options) => {
     const result = yield* next(e)
     if (!e.agentId && result.stopReason !== null) {
       const now = await $.clock.now()
+      if ((await read($, lastRequestAt)) === null) {
+        // The first request after a /clear or a resume: the new conversation's state starts empty.
+        await recallTtl($)
+      }
       await update($, lastRequestAt, () => now)
       restart($, now, now, await ttlMsFor($, override))
       // The window filled during this request: show it before the turn ends. Not awaited, so the next
@@ -146,6 +139,7 @@ export const register: Register = (on, options) => {
     const { Box, Text } = $.ui.resolve(e)
     const f = FORECAST.find(b => now.percent < b.upTo) ?? FORECAST[4]
     const isWide = e.props.bodyColumns >= 60
+    const hasHistory = isWide && history.length > 0 // none yet in a conversation's first turn after a /clear
 
     // The cache part goes first when the line runs out of room.
     const since = await read($, lastRequestAt)
@@ -159,7 +153,7 @@ export const register: Register = (on, options) => {
     const lineWidth =
       2 + // paddingX
       `${f.icon} ${f.word} ${now.percent}% of context ${short(now.tokens)} / ${short(now.window)}`.length +
-      (isWide ? `  last turns ${sparkline(history)}${history.length > 1 ? trend(history) : ''}`.length : 0)
+      (hasHistory ? `  last turns ${sparkline(history)}${history.length > 1 ? trend(history) : ''}`.length : 0)
     // The cold part drops its time before it drops out of the line.
     const cacheText = !isWide || cache === null
       ? null
@@ -170,8 +164,8 @@ export const register: Register = (on, options) => {
         <Text color={f.color} bold>{`${f.icon} ${f.word}`}</Text>
         <Text>{` ${now.percent}% of context`}</Text>
         <Text dimColor>{` ${short(now.tokens)} / ${short(now.window)}`}</Text>
-        {isWide && <Text dimColor>{'  last turns '}</Text>}
-        {isWide && <Text color={f.color}>{sparkline(history)}</Text>}
+        {hasHistory && <Text dimColor>{'  last turns '}</Text>}
+        {hasHistory && <Text color={f.color}>{sparkline(history)}</Text>}
         {isWide && history.length > 1 && <Text dimColor>{trend(history)}</Text>}
         {cacheText !== null && cache && <Text color={cache.color} dimColor={cache.isCold}>{cacheText}</Text>}
       </Box>

@@ -191,12 +191,15 @@ describe('token-weather', () => {
     await ui.unmount()
   })
 
-  test('a /clear or a resume starts over as a new session does', async ($, on) => {
+  test('a /clear or a resume hides the old window until the first request', async ($, on) => {
     let tokens = 180_000
     const clock = mock.clock(on, { now: 1_000_000 })
     on('session.start', (_$, e) => ({ sessionId: 's', cwd: e.cwd }) as any)
     on('session.usage', () => ({ value: { startedAt: 0, rateLimits: [], context: { tokens, window: 200_000 } } }) as any)
     on('session.end', (_$, e: any) => ({ sessionId: e.sessionId }) as any)
+    on('turn.step', async function* (_$, e) {
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as any
+    })
     on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: 'engine band' }) as any) // the engine's own band
     await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
     const ui = await $.ui.mount({ plugin: 'token-weather', surface: 'terminal', ...BAND } as any)
@@ -207,13 +210,17 @@ describe('token-weather', () => {
       tokens = now
       await $.session.end({ reason, sessionId: 's' } as any)
       expect(await ui.find({ type: 'Text', text: /of context/ })).toBeUndefined() // the old window is gone at once
-      await clock.advance(120_000) // past the end step's time bound, whatever the version sets it to
+      await clock.advance(120_000)
+      await new Promise(r => setTimeout(r, 50)) // a reading, had a timer started one, is not awaited
+      expect(await ui.find({ type: 'Text', text: /of context/ })).toBeUndefined() // nothing guesses when the new one is in place
+      await request($, 't1')
       await new Promise(r => setTimeout(r, 50)) // the reading it starts is not awaited
       expect(await ui.find({ type: 'Text', text: shown })).toBeDefined()
-      expect(await ui.find({ type: 'Text', text: /^[▁▂▃▄▅▆▇█]$/ })).toBeDefined() // one point of history, as at a session's start
+      expect(await ui.find({ type: 'Text', text: /last turns/ })).toBeUndefined() // no turn has ended yet
     }
     await ui.unmount()
   })
+
   test("a subagent's /compact, a skipped one or a precompute leaves the reading alone", async ($, on) => {
     let tokens = 180_000
     let skips = false
@@ -255,7 +262,7 @@ describe('token-weather', () => {
     let tokens = 20_000
     const waiting: (() => void)[] = []
     let holds = false
-    const clock = mock.clock(on, { now: 1_000_000 })
+    mock.clock(on, { now: 1_000_000 })
     on('session.start', (_$, e) => ({ sessionId: 's', cwd: e.cwd }) as any)
     on('session.usage', async () => {
       const fill = tokens // the window as it was when the reading started
@@ -294,7 +301,7 @@ describe('token-weather', () => {
     expect(await ui.find({ type: 'Text', text: /90% of context/ })).toBeUndefined()
     holds = false
     tokens = 16_000
-    await clock.advance(120_000) // past the end step's time bound: the new conversation is read
+    await request($, 't2') // the new conversation's first request
     await settle()
     expect(await ui.find({ type: 'Text', text: /8% of context/ })).toBeDefined()
     await ui.unmount()
