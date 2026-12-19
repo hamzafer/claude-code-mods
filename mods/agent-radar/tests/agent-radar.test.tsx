@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { describe as label, elapsed, isShown, modelName, resetBandOrder } from '../hooks/register'
-import { agentOf, baseName, outputPathOf, program, shellLabel, tailLines } from '../hooks/watch'
+import { agentOf, asksOnly, baseName, outputPathOf, program, shellLabel, tailLines } from '../hooks/watch'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: true, maxRows: 10, bodyColumns: 120 } }
 const PANE = { component: 'Pane', requestId: 'agent-radar', props: { title: 'Agent Radar', isFocused: true, bodyColumns: 100, placement: 'dock' } }
@@ -14,14 +14,18 @@ const OUT = '/private/tmp/c/p/s/tasks/bqumpaw3k.output'
 function engine(on: any, files: Record<string, string> = {}, beneath?: unknown) {
   const clock = mock.clock(on, { now: 0 })
   const toasts: string[] = []
-  const state = { open: true, lsof: true, text: `Command running in background. Output is being written to: ${OUT}.`, tails: {} as Record<string, string>, proc: undefined as boolean | undefined }
+  const state = { open: true, lsof: true, text: `Command running in background. Output is being written to: ${OUT}.`, tails: {} as Record<string, string>, proc: undefined as boolean | undefined, bg: true, isError: false, hold: undefined as Promise<unknown> | undefined, deny: undefined as string | undefined }
   resetBandOrder()
   on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
   on('fs.exists', (_$: any, e: any) => ({ value: e.path in files }))
   on('fs.read', (_$: any, e: any) => ({ value: files[e.path] ?? '' }))
   on('session.start', (_$: any, e: any) => ({ sessionId: 's', cwd: e.cwd }))
   on('command.register', () => ({ value: undefined }))
-  on('tool.call', () => ({ result: { backgroundTaskId: baseName(OUT) }, text: state.text }))
+  on('tool.call', async () => {
+    if (state.hold) await state.hold
+    if (state.deny) return { deny: state.deny }
+    return state.bg ? { result: { backgroundTaskId: baseName(OUT) }, text: state.text } : { result: {}, text: 'ok', isError: state.isError }
+  })
   on('agent.spawn', () => ({ model: 'sonnet', agentId: 'a1' }))
   on('agent.list', () => ({ value: [] }))
   on('turn.complete', () => ({ text: '' }))
@@ -142,8 +146,19 @@ describe('agent-radar', () => {
     expect(agentOf("timeout 900 codex exec -p 'hello --model nope' --model gpt-5")).toEqual({ agent: 'codex', model: 'gpt-5' })
     expect(agentOf('cd /x && opencode run -m zai/glm hi')).toEqual({ agent: 'opencode', model: 'zai/glm' })
     expect(agentOf('cursor-agent -p hi')?.agent).toBe('cursor-agent')
+    expect(agentOf('grok -p "review this" --no-auto-update < /dev/null')?.agent).toBe('grok')
+    expect(agentOf('agy -p hi')?.agent).toBe('agy')
     expect(agentOf('git commit -m "ask codex exec"')).toBeUndefined()
     expect(agentOf('gh run watch 123')).toBeUndefined()
+    // a wrapper takes flags (env also FOO=1, timeout one duration), never another program
+    for (const c of ['command -v grok', 'command -V codex exec', 'time ls grok', 'timeout 60 npm run grok', 'env cat grok', 'nohup echo grok']) expect(agentOf(c)).toBeUndefined()
+    expect(agentOf('env FOO=1 -u BAR grok -p hi')?.agent).toBe('grok')
+    expect(agentOf('timeout -s KILL 60 nohup codex exec --model gpt-5 hi')).toEqual({ agent: 'codex', model: 'gpt-5' })
+    expect(agentOf('nice -n 5 time -p command grok -p hi')?.agent).toBe('grok')
+    expect(asksOnly('grok --version')).toBe(true)
+    expect(asksOnly('cd /x && codex exec -h')).toBe(true)
+    expect(asksOnly('grok -p "what does -h do?"')).toBe(false)
+    expect(asksOnly('npm --version')).toBe(false)
     expect(shellLabel('codex exec --model gpt-5 "fix it"', 'Ask codex').label).toBe('codex gpt-5')
     expect(shellLabel('gh run watch 123 --exit-status', 'Watch CI')).toEqual({ label: 'Watch CI', detail: 'gh run' })
     // with no description, the program it runs, never its arguments
@@ -292,5 +307,110 @@ describe('agent-radar', () => {
     expect(await ui.find({ type: 'Text', text: /^\$ curl$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /SECRET/ })).toBeUndefined()
     await ui.unmount()
+  })
+
+  test('an agent CLI run in the foreground is a line while it runs, then a ✓', async ($, on) => {
+    const { toasts, state } = engine(on)
+    state.bg = false
+    let release!: () => void
+    state.hold = new Promise<void>(done => (release = done))
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    const call = $.tool.call({ tool: 'Bash', command: 'grok -p "review the diff" < /dev/null', description: 'Ask grok' } as any)
+    await settle()
+
+    const band = await $.ui.mount({ plugin: 'agent-radar', surface: 'terminal', ...BAND } as any)
+    expect(await band.find({ type: 'Text', text: / ● grok/ })).toBeDefined()
+    expect(toasts).toEqual([])
+
+    release()
+    await call
+    await eventually(() => toasts.length > 0)
+    expect(toasts[0]).toMatch(/^✓ grok done \(\d+s\)$/)
+    expect(await band.find({ type: 'Text', text: / ✓ grok/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: /SECRET|review the diff/ })).toBeUndefined() // the prompt stays off the band
+    await band.unmount()
+  })
+
+  test('a foreground agent CLI that fails is a ✗; other foreground commands are no line', async ($, on) => {
+    const { toasts, state } = engine(on)
+    state.bg = false
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'npm test' } as any)
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('0 running, 0 finished')
+
+    state.isError = true
+    await $.tool.call({ tool: 'Bash', command: 'codex exec --model gpt-5 "fix it" < /dev/null' } as any)
+    expect(toasts).toEqual([expect.stringMatching(/^✗ codex gpt-5 failed/)] as any)
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('0 running, 1 finished')
+  })
+
+  test('a foreground agent CLI moved to the background keeps one line', async ($, on) => {
+    engine(on)
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'agy -p "plan it"' } as any) // the result carries a task id
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('1 running, 0 finished')
+  })
+
+  test('a foreground agent CLI asked only for --version or --help is no line', async ($, on) => {
+    const { toasts, state } = engine(on)
+    state.bg = false
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'grok --version' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'codex exec --help' } as any)
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('0 running, 0 finished')
+    expect(toasts).toEqual([])
+  })
+
+  test('a denied foreground agent CLI leaves no line and no toast', async ($, on) => {
+    const { toasts, state } = engine(on)
+    state.bg = false
+    state.deny = 'refused'
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'grok -p "review it"' } as any)
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('0 running, 0 finished')
+    expect(toasts).toEqual([])
+  })
+
+  test('a foreground line that never settles stops at its thread\'s turn end, or the next session start', async ($, on) => {
+    const { toasts, state } = engine(on)
+    state.bg = false
+    state.hold = new Promise(() => {}) // the host never answers
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    void $.tool.call({ tool: 'Bash', command: 'grok -p "review it"' } as any)
+    void $.tool.call({ tool: 'Bash', command: 'codex exec hi', agentId: 'a9' } as any) // a subagent's call
+    await settle()
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('2 running, 0 finished')
+
+    await $.turn.complete({ reason: 'answer', answer: 'done', durationMs: 1 } as any) // the main thread's turn
+    const band = await $.ui.mount({ plugin: 'agent-radar', surface: 'terminal', ...BAND } as any)
+    expect(await band.find({ type: 'Text', text: / ✗ grok/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: / · stopped/ })).toBeDefined()
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('1 running, 1 finished') // the subagent's runs on
+
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    expect((await $.command.run({ command: 'radar', args: '' } as any)).text).toBe('0 running, 2 finished')
+    expect(toasts).toEqual([])
+    await band.unmount()
+  })
+
+  test('a foreground agent CLI moved to the background keeps its start time; its pane says where the output went', async ($, on) => {
+    const { state } = engine(on)
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    state.bg = false
+    await $.tool.call({ tool: 'Bash', command: 'grok -p "review it"' } as any)
+    await $.command.run({ command: 'radar', args: '' } as any)
+    const ui = await $.ui.mount({ plugin: 'agent-radar', surface: 'terminal', ...PANE } as any)
+    const fg = (await ui.drawn()) as any
+    const key = JSON.stringify(fg).match(/agent-fg:[\w]+/)![0]
+    await ui.press({ key })
+    expect(await ui.find({ type: 'Text', text: /^Ran in the foreground: its output is in the chat\.$/ })).toBeDefined()
+    await ui.unmount()
+
+    state.bg = true
+    state.hold = new Promise(done => (globalThis as any).setTimeout(done, 1_100))
+    await $.tool.call({ tool: 'Bash', command: 'agy -p "plan it"' } as any) // Ctrl+B after a second
+    const band = await $.ui.mount({ plugin: 'agent-radar', surface: 'terminal', ...BAND } as any)
+    expect(await band.find({ type: 'Text', text: /sh [1-9]s/ })).toBeDefined() // counted from the call, not the move
+    await band.unmount()
   })
 })
