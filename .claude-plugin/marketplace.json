@@ -312,7 +312,7 @@
     {
       "name": "openai-balance",
       "description": "Your OpenAI API credit above the prompt: an estimated balance with a gauge, today's spend, where the money mostly went, and the last call. /openai-balance shows the breakdown.",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "source": "./mods/openai-balance",
       "category": "See what's happening",
       "tags": [
