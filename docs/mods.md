@@ -19,7 +19,7 @@
 | 🔥 | **heatmap** | A GitHub-style grid of your Claude Code time, with your streak, peak hours and top projects | `/heatmap` |
 | 💳 | **openai-balance** | Your OpenAI API credit: an estimated balance with a gauge, today's spend, where the money mostly went, and the last call. Needs an OpenAI organization Admin key | `/openai-balance` |
 | 🪙 | **openrouter-balance** | Your OpenRouter credit: the real balance with a gauge, today's spend and the model the money mostly went to. A regular API key shows the balance too when OpenRouter allows it, plus its own spend and limit | `/openrouter-balance` |
-| 📡 | **agent-radar** | One live line per running subagent (with its model) or background shell | `/radar` |
+| 📡 | **agent-radar** | One live line per running subagent (with its model), background shell or agent CLI | `/radar` |
 | 🔍 | **review-watch** | One live line per running code review (Codex or a review subagent) with the model, target, elapsed time and Codex's latest output. A toast lists the findings when it ends | |
 | 🌐 | **browser-lanes** | Whether this session has a browser, and who holds it | `/browser` |
 | 🕌 | **prayer-times** | The current prayer and how long is left, the next one, and zawal. Computed on your computer, Hanafi or standard Asr | `/prayers` |
@@ -129,7 +129,7 @@ Shows what fills the Claude Code context window, as one stacked bar.
 
 Shows how full the Claude Code context window is, and how long the prompt cache stays warm.
 
-- Levels go by percent of the window, so a 1M window stays Clear until 250k tokens
+- Levels go by percent of the window auto-compact measures: the model's, or a smaller `autoCompactWindow`. A 1M window stays Clear until 250k tokens
 - `❄ cache 4:15` estimates how long the prompt cache stays warm. It counts down from the end of the last model request. Every request restarts it, including tool steps
 - Send a prompt before it hits zero and the cached prefix is reused, billed at the cache-read rate
 - The countdown is an estimate from timing, not read from the API. A model switch or /compact starts a fresh cache
@@ -249,7 +249,7 @@ Shows your OpenRouter credit above the Claude Code prompt.
 
 ### 📡 agent-radar
 
-Shows one live line per running Claude Code subagent or background shell.
+Shows one live line per running Claude Code subagent, background shell or agent CLI.
 
 ![agent-radar: a running subagent and two background shells with their latest output above the Claude Code prompt](../images/agent-radar.png)
 
@@ -259,6 +259,7 @@ Shows one live line per running Claude Code subagent or background shell.
 - A Bash call shows as its description or its program (`running curl`), never the whole command line: in the band and in the `/radar` pane
 - `/radar` lists every agent this session
 - A background Bash command (`run_in_background`, or one moved to the background with Ctrl+B) gets a line too, tagged `sh`; one that runs `codex exec`, `opencode run` and the like is labeled with that agent and model. It ends when Claude Code closes its output file, found by `lsof` every 5 seconds (on Linux without `lsof`, by `/proc`; an `lsof` installed mid-session is found within a minute). With neither, it stays "running"
+- An agent CLI run in the foreground (`codex exec`, `grok`, `agy` and the like) gets a line while the call runs, then a check or a cross and a toast. Asking one only for `--version` or `--help` gets none, and neither does a call that was refused. Its output is in the chat, not the pane
 - In the pane, `1` to `9` open that agent's messages, `b` goes back, `c` clears finished agents and `q` closes
 
 ### 🔀 switchboard
@@ -327,6 +328,8 @@ A Claude Code hook that holds `gh pr merge` until CI and a Codex review pass.
 - Holds `gh pr merge` until CI is green and Codex reviewed the PR once
 - If either is missing, it asks you: **Hold** or **Merge anyway**
 - With no one to answer, it holds
+- It checks the PR the merge names: by number, URL, branch, `-R` or `GH_REPO`. A PR it can't look up (a variable, `xargs`) is held
+- `gh api .../merge` is not covered
 - Refuses a `codex review` that doesn't set `-c 'model="gpt-5.6-luna"'`. Reviews run on this one fixed model, so change it in `hooks/register.tsx` to yours
 - Refuses a second review of the same PR
 - The PR is the one checked out where the review runs. `cd <worktree> && codex review ...` counts for that worktree's PR, or its branch before it has a PR
