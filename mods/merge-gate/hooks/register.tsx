@@ -33,7 +33,7 @@ const GH_MERGE = at('gh', 'pr', 'merge')
 // Held by the host, so the band survives a hot reload of this file.
 const status = atom({ plugin: 'merge-gate', key: 'status' } as const, null as GateStatus | null)
 
-type Pr = { number: number; title: string; branch: string }
+type Pr = { number: number; title: string; branch: string; url: string }
 type Checks = { pass: number; fail: number; pending: number; failing: string[] }
 
 let bandOrder: Promise<string[]> | undefined // read once per session: restart to apply
@@ -100,7 +100,8 @@ export const register: Register = on => {
 
 // The band order file, as the claude-code-mods checklist saves it; [] on any error.
 async function readBandOrder($: EngineInterface): Promise<string[]> {
-  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) // Windows has no HOME: fall back to USERPROFILE
+  // Where the checklist saves it: os.homedir() is USERPROFILE on Windows (even when HOME is set) and HOME elsewhere.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
   const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), home)
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
 }
@@ -135,9 +136,15 @@ async function codexReview($: EngineInterface, command: string, run: () => Promi
 
 async function merge($: EngineInterface, shell: string, command: string, run: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
   const dir = await runDir($, command)
-  const pr = await currentPr($, dir, prNumber(shell))
+  const named = prArgs(shell)
+  const pr = named && (await currentPr($, dir, named))
+  if (!named || (!pr && (named.pr || named.repo))) {
+    return {
+      deny: 'merge-gate: could not find the PR that `gh pr merge` names, so the merge is held. Name it in the command itself: its number, URL or branch, and -R owner/repo for another repo.',
+    }
+  }
   if (!pr) return run()
-  const checks = await ciChecks($, pr.number, dir)
+  const checks = await ciChecks($, pr.url, dir)
   const codex = Number((await $.store.get(await codexKey($, dir, pr))) ?? 0)
   const missing = [
     checks.fail > 0 && `CI has ${checks.fail} failing (${checks.failing.join(', ')})`,
@@ -162,7 +169,8 @@ async function merge($: EngineInterface, shell: string, command: string, run: ()
 // The command as the shell reads it: heredoc bodies, quoted text and # comments blanked, so text
 // that merely mentions a command (a grep pattern, a commit message, a note) is not taken for one.
 // What the shell does run is kept: $( ) and backticks inside double quotes, the string given to
-// bash -c or eval, a heredoc fed to a shell, and a quoted number ("42").
+// bash -c or eval, a heredoc fed to a shell, and a quoted word that could name a PR or repo
+// ("42", "fix-x", "o/r", a URL).
 export function bare(command: string): string {
   // The rest of the opener line (cat <<EOF | codex ...) is kept; only the body goes.
   const text = command.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g, (_m, _q, _tag, tail: string, body: string, at: number) =>
@@ -170,8 +178,8 @@ export function bare(command: string): string {
   )
   let i = 0
 
-  // A quoted string the shell runs as a command, or a quoted number: what to keep of it, if anything.
-  const keep = (out: string, inner: string) => (RUNNER.test(out) ? `(${bare(inner)})` : /^\d+$/.test(inner) ? inner : null)
+  // A quoted string the shell runs as a command, or a quoted PR-like word: what to keep of it, if anything.
+  const keep = (out: string, inner: string) => (RUNNER.test(out) ? `(${bare(inner)})` : /^[\w./:@+-]+$/.test(inner) ? inner : null)
 
   // Plain shell, up to `stop` (the ) or backtick that closes a substitution) or the end.
   const plain = (stop?: string): string => {
@@ -245,12 +253,96 @@ export function bare(command: string): string {
   return plain()
 }
 
-// The PR number given to `gh pr merge`, if any (options may come first).
-export function prNumber(shell: string) {
+// What names the PR in `gh pr merge`: its number, URL or branch (the first word that is not an option or
+// an option's value), and its repo: a GH_REPO=o/r before gh, or a -R/--repo given to gh or to merge.
+// Options that take a value: --long=x or --long x; a short one takes the rest of its word or the next
+// word, also at the end of a run of flags (-Ro/r, -R=o/r, -dR o/r), as gh reads them.
+// Null when merge-gate can't tell which PR gh will merge: gh run by xargs (the PR comes from stdin),
+// GH_HOST or a GH_REPO set earlier in the command, or a quote or $( left open.
+const VALUE_OPTS = new Set(['--body', '--body-file', '--subject', '--author-email', '--match-head-commit', '--repo'])
+const SHORT_VALUE_OPTS = 'bFtAR'
+export function prArgs(shell: string): { pr?: string; repo?: string } | null {
   const m = GH_MERGE.exec(shell)
-  if (!m) return undefined
-  const rest = shell.slice(m.index + m[0].length)
-  return /^(?:\s+-\S+(?:\s+[^\s;&|)\x60-]\S*)?)*?\s+(\d+)(?![^\s;&|)\x60])/.exec(rest)?.[1]
+  if (!m) return {}
+  if (/\bGH_(?:REPO|HOST)\b/.test(shell.slice(0, m.index))) return null
+  const named: { pr?: string; repo?: string } = {}
+  const read = (words: string[], positional: boolean) => {
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i]
+      if (!word.startsWith('-')) {
+        if (positional) named.pr ??= word
+        continue
+      }
+      let opt: string
+      let value: string | undefined
+      if (word.startsWith('--')) {
+        ;[opt, value] = word.split('=', 2)
+        if (!VALUE_OPTS.has(opt)) continue // a flag: --squash, --auto...
+      } else {
+        const at = [...word].findIndex((c, k) => k > 0 && SHORT_VALUE_OPTS.includes(c))
+        if (at < 0) continue // flags only: -d, -s...
+        opt = `-${word[at]}`
+        value = word.slice(at + 1).replace(/^=/, '') || undefined
+      }
+      const arg = value ?? words[++i]
+      if ((opt === '-R' || opt === '--repo') && arg !== undefined) named.repo = arg
+    }
+  }
+  const head = m[0].split(/\s+/)
+  const gh = head.findIndex(w => /(?:^|[^\w-])gh$/.test(w))
+  for (const word of head.slice(0, gh)) {
+    const repo = /^GH_REPO=([^"'$]+)$/.exec(word)?.[1]
+    if (repo) named.repo = repo
+    else if (/GH_(?:REPO|HOST)|(?:^|[^\w-])xargs$/.test(word)) return null
+    // env -i, env - or sudo after GH_REPO=: gh may run without it, so it is not the repo checked
+    else if (named.repo && /^(?:-i|-|--ignore-environment)$|(?:^|[^\w-])sudo$/.test(word)) return null
+  }
+  read(head.slice(gh + 1), false) // options before merge: gh -R o/r pr merge
+  const inBacktick = (shell.slice(0, m.index + 1).match(/(?<!\\)\x60/g)?.length ?? 0) % 2 === 1
+  const rest = commandWords(shell.slice(m.index + m[0].length).replace(/\\\n/g, ' '), inBacktick) // a line continued with \ goes on
+  if (!rest) return null
+  read(rest, true)
+  return named
+}
+
+// The words of a command, up to where it ends: ; & | a newline, or the ) or backtick that closes
+// what it runs in. A quoted string, $( ) or backtick stays one word, as the shell reads it.
+// Redirections and their targets are dropped. Null when a quote or ( is left open.
+const REDIRECT = /^(?:\d*[<>](?!\()|&>)/ // >log, 2>&1, &>x; not <( ), which is a word
+export function commandWords(text: string, inBacktick = false): string[] | null {
+  const words: string[] = []
+  const open: string[] = [] // the quotes, ( and backticks the reader is inside
+  let word = ''
+  let target = false // the next word is where a redirection goes
+  const flush = () => {
+    if (!word) return
+    if (target) target = false
+    else if (REDIRECT.test(word)) target = /^(?:\d*|&)[<>]+&?$/.test(word)
+    else words.push(word)
+    word = ''
+  }
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    const top = open[open.length - 1]
+    if (c === '\\' && top !== "'") {
+      word += text.slice(i, i + 2)
+      i++
+      continue
+    }
+    if (top === undefined) {
+      if (c === ')' || (c === '\x60' && inBacktick) || /[;|\n]/.test(c) || (c === '&' && text[i + 1] !== '>' && !/[<>]$/.test(word))) break
+      if (/\s/.test(c)) {
+        flush()
+        continue
+      }
+      if ((c === '<' || c === '>') && !/^(?:\d*|&)$/.test(word) && !REDIRECT.test(word)) flush() // fix-x>log: the word ends here
+    }
+    if (c === (top === '(' ? ')' : top)) open.pop()
+    else if (top !== "'" && /["'(\x60]/.test(c)) open.push(c)
+    word += c
+  }
+  flush()
+  return open.length ? null : words
 }
 
 // Ollama's ChatGPT toggle rewrites the config to a local server or an Ollama model.
@@ -308,27 +400,28 @@ async function runDir($: EngineInterface, command: string): Promise<string> {
 }
 
 // One counter per PR (or per branch before it has one), shared across sessions and worktrees.
-// It is read from the folder the command runs in, not the session's, so a review started with
-// `cd <worktree> && codex review` counts for that worktree's PR. The repo is the main checkout
-// (git's common dir), the same for every worktree of it.
+// A PR's counter is keyed by its URL, so a merge named by -R, GH_REPO or URL finds the review of
+// that PR only. It is read from the folder the command runs in, not the session's, so a review
+// started with `cd <worktree> && codex review` counts for that worktree's PR. Before a PR, the
+// repo is the main checkout (git's common dir), the same for every worktree of it.
 async function codexKey($: EngineInterface, dir: string, known?: Pr | null) {
   const pr = known ?? (await currentPr($, dir))
+  if (pr) return `codex:${pr.url}`
   const common = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir }).catch(() => null)
   const path = common?.exitCode === 0 ? common.stdout.trim() : ''
   const repo = /^\/[^\n]*$/.test(path) ? path.replace(/\/\.git\/?$/, '') : dir // old git prints a relative path
-  if (pr) return `codex:${repo}#${pr.number}`
   const branch = await $.process.run(['git', 'branch', '--show-current'], { cwd: dir }).catch(() => null)
   return `codex:${repo}@${(branch?.exitCode === 0 && branch.stdout.trim()) || dir}` // detached HEAD: per folder
 }
 
-async function currentPr($: EngineInterface, dir?: string, number?: string): Promise<Pr | null> {
-  const args = ['gh', 'pr', 'view', ...(number ? [number] : []), '--json', 'number,title,headRefName,state']
+async function currentPr($: EngineInterface, dir?: string, named?: { pr?: string; repo?: string }): Promise<Pr | null> {
+  const args = ['gh', 'pr', 'view', ...(named?.pr ? [named.pr] : []), ...(named?.repo ? ['-R', named.repo] : []), '--json', 'number,title,headRefName,state,url']
   const r = await $.process.run(args, { timeoutMs: 15_000, ...(dir ? { cwd: dir } : {}) }).catch(() => null)
   if (!r || r.exitCode !== 0) return null
   try {
-    const o = JSON.parse(r.stdout) as { number: number; title: string; headRefName: string; state: string }
+    const o = JSON.parse(r.stdout) as { number: number; title: string; headRefName: string; state: string; url: string }
     if (o.state !== 'OPEN') return null
-    return { number: o.number, title: o.title, branch: o.headRefName }
+    return { number: o.number, title: o.title, branch: o.headRefName, url: o.url }
   } catch {
     return null
   }
@@ -348,7 +441,7 @@ export function countChecks(json: string): Checks {
   }
 }
 
-async function ciChecks($: EngineInterface, pr: number, dir?: string) {
+async function ciChecks($: EngineInterface, pr: number | string, dir?: string) {
   const r = await $.process.run(['gh', 'pr', 'checks', String(pr), '--json', 'name,bucket'], { timeoutMs: 15_000, ...(dir ? { cwd: dir } : {}) }).catch(() => null)
   return countChecks(r?.stdout ?? '[]') // gh exits non-zero while checks fail or run; the JSON is still there
 }

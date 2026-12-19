@@ -122,7 +122,8 @@ export const register: Register = on => {
 
 // The band order file, as the claude-code-mods checklist saves it; [] on any error.
 async function readBandOrder($: EngineInterface): Promise<string[]> {
-  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) // Windows has no HOME: fall back to USERPROFILE
+  // Where the checklist saves it: os.homedir() is USERPROFILE on Windows (even when HOME is set) and HOME elsewhere.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
   const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), home)
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
 }
