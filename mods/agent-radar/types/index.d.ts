@@ -16,6 +16,7 @@ export type RadarAgent = {
   seen?: boolean // shell: its output file has been seen open
   misses?: number // shell: consecutive polls that found its output file closed
   lines?: string[] // shell: the last lines of its output, for the pane
+  owner?: string // foreground agent CLI: the subagent whose call it is; absent: the main thread
 }
 
 declare module 'claude-code' {

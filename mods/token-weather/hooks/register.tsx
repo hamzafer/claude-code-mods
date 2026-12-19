@@ -30,6 +30,8 @@ const TAIL_BYTES = 1024 * 1024
 
 // Held by the host, so the history survives a hot reload of this file.
 const readings = atom({ plugin: 'token-weather', key: 'readings' } as const, [] as TokenWeatherReading[])
+// The latest reading, taken after every main-thread model request, so the band moves within a long turn.
+const current = atom({ plugin: 'token-weather', key: 'current' } as const, null as TokenWeatherReading | null)
 const lastRequestAt = atom({ plugin: 'token-weather', key: 'lastRequestAt' } as const, null as number | null)
 // The cache lifetime Claude's responses last showed; null until one wrote to the cache.
 const detectedTtl = atom({ plugin: 'token-weather', key: 'detectedTtl' } as const, null as CacheTtl | null)
@@ -57,23 +59,40 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     await takeReading($)
     await checkCacheClock($)
-    if ((await read($, detectedTtl)) === null) {
-      const known = await $.store.get('detectedTtl').catch(() => undefined) // the last session's, until this one's first response says
-      if (known === '5m' || known === '1h') await update($, detectedTtl, () => known)
-    }
+    await recallTtl($)
     const since = await read($, lastRequestAt) // kept across a hot reload: pick the countdown up again
     if (since !== null) restart($, since, await $.clock.now(), await ttlMsFor($, override))
     return result
   })
 
 
-  // A /clear or a resume leaves the old conversation, and its cache, behind.
+  // A /clear or a resume goes on with another conversation in this process, with no session.start:
+  // the old one's window and cache are left behind, and the new one shows from its first request.
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
       stop()
+      ticket++ // a reading of the old conversation still in flight is dropped
       await update($, lastRequestAt, () => null)
+      await update($, current, () => null)
+      await update($, readings, () => [])
     }
     return next(e)
+  })
+
+  // A /compact empties the window without a turn ending. The engine installs the compacted
+  // conversation only once the whole chain has returned, so the check waits for this hook to
+  // return; a hook above may still be running then (rereadCompacted). A precompute installs nothing.
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    if (!e.agentId && e.trigger !== 'precompute' && result.messages !== undefined) {
+      ticket++ // a reading of the old window still in flight is dropped
+      try {
+        $.clock.after(0, () => void rereadCompacted($).catch(() => {}))
+      } catch {
+        // no clock: the next request shows it
+      }
+    }
+    return result
   })
 
   // One model request of a turn. The cache's clock restarts when each one on the
@@ -82,8 +101,16 @@ export const register: Register = (on, options) => {
     const result = yield* next(e)
     if (!e.agentId && result.stopReason !== null) {
       const now = await $.clock.now()
+      if ((await read($, lastRequestAt)) === null) {
+        // The first request after a /clear or a resume: the new conversation's state starts empty.
+        await recallTtl($)
+        await checkCacheClock($)
+      }
       await update($, lastRequestAt, () => now)
       restart($, now, now, await ttlMsFor($, override))
+      // The window filled during this request: show it before the turn ends. Not awaited, so the next
+      // request does not wait on it; one that lands after this file unloads is dropped.
+      void refreshReading($).catch(() => {})
     }
     return result
   })
@@ -105,7 +132,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const rest = await next(e) // what other mods and Claude Code draw here stays
     const history = await read($, readings)
-    const now = history.at(-1)
+    const now = (await read($, current)) ?? history.at(-1)
     if (e.props.hasSurvey || !now) {
       return rest
     }
@@ -113,6 +140,7 @@ export const register: Register = (on, options) => {
     const { Box, Text } = $.ui.resolve(e)
     const f = FORECAST.find(b => now.percent < b.upTo) ?? FORECAST[4]
     const isWide = e.props.bodyColumns >= 60
+    const hasHistory = isWide && history.length > 0 // none yet in a conversation's first turn after a /clear
 
     // The cache part goes first when the line runs out of room.
     const since = await read($, lastRequestAt)
@@ -126,7 +154,7 @@ export const register: Register = (on, options) => {
     const lineWidth =
       2 + // paddingX
       `${f.icon} ${f.word} ${now.percent}% of context ${short(now.tokens)} / ${short(now.window)}`.length +
-      (isWide ? `  last turns ${sparkline(history)}${history.length > 1 ? trend(history) : ''}`.length : 0)
+      (hasHistory ? `  last turns ${sparkline(history)}${history.length > 1 ? trend(history) : ''}`.length : 0)
     // The cold part drops its time before it drops out of the line.
     const cacheText = !isWide || cache === null
       ? null
@@ -137,8 +165,8 @@ export const register: Register = (on, options) => {
         <Text color={f.color} bold>{`${f.icon} ${f.word}`}</Text>
         <Text>{` ${now.percent}% of context`}</Text>
         <Text dimColor>{` ${short(now.tokens)} / ${short(now.window)}`}</Text>
-        {isWide && <Text dimColor>{'  last turns '}</Text>}
-        {isWide && <Text color={f.color}>{sparkline(history)}</Text>}
+        {hasHistory && <Text dimColor>{'  last turns '}</Text>}
+        {hasHistory && <Text color={f.color}>{sparkline(history)}</Text>}
         {isWide && history.length > 1 && <Text dimColor>{trend(history)}</Text>}
         {cacheText !== null && cache && <Text color={cache.color} dimColor={cache.isCold}>{cacheText}</Text>}
       </Box>
@@ -165,6 +193,14 @@ async function checkCacheClock($: EngineInterface) {
 
 async function ttlMsFor($: EngineInterface, override: CacheTtl | null) {
   return TTL_MS[override ?? (await read($, detectedTtl)) ?? '5m']
+}
+
+// The lifetime the last session detected, until this one's first response says. A session's state
+// starts empty, after a /clear or a resume too.
+async function recallTtl($: EngineInterface) {
+  if ((await read($, detectedTtl)) !== null) return
+  const known = await $.store.get('detectedTtl').catch(() => undefined)
+  if (known === '5m' || known === '1h') await update($, detectedTtl, () => known)
 }
 
 // Keeps a newly detected lifetime, here and for the next session, and moves the countdown
@@ -254,12 +290,51 @@ function arm($: EngineInterface, since: number, now: number, ttlMs: number) {
   })
 }
 
+// Each reading takes a ticket when it starts, and a reset (a /clear, a resume, a /compact) takes
+// one too: a reading is written only if its ticket is still the latest, so an older one never
+// lands over a newer one or over a reset. Kept in this file, not the host: a reload starts it
+// over, and a reading the old file started is dropped once that file unloads (see turn.step).
+let ticket = 0
+
+// The context window's fill now, against the window auto-compact measures (an `autoCompactWindow`
+// smaller than the model's counts); null when the engine has no window yet or the call fails.
+async function measure($: EngineInterface): Promise<TokenWeatherReading | null> {
+  // A summary breakdown is estimated locally, with no API call. A failure skips this reading alone:
+  // thrown, it would skip the rest of the hook (at a turn's end, the cache-clock check and lifetime detection).
+  const context = (await $.session.usage({ breakdown: 'summary' }).catch(() => null))?.context
+  // Both figures from one source: the breakdown's when it has a window, else the engine's own.
+  const b = context?.breakdown
+  const [tokens, window] = b?.rawMaxTokens ? [b.totalTokens, b.rawMaxTokens] : [context?.tokens ?? 0, context?.window]
+  if (!window) return null
+  return { tokens, window, percent: Math.round((tokens / window) * 100) }
+}
+
+// Updates the band's figures without adding a point to the per-turn history.
+async function refreshReading($: EngineInterface) {
+  const mine = ++ticket
+  const reading = await measure($)
+  if (reading && mine === ticket) await update($, current, () => reading)
+}
+
+// After a compaction. context.tokens is the last response's fill, which the engine drops when it
+// installs a compaction. Still set, a hook above has not returned and the window is the old one:
+// the band drops its figures and history, as a /clear does, and the next request shows the new ones.
+async function rereadCompacted($: EngineInterface) {
+  const mine = ++ticket
+  const isInstalled = (await $.session.usage().catch(() => null))?.context.tokens === undefined
+  if (mine !== ticket) return // a newer reading took over
+  if (isInstalled) return refreshReading($)
+  await update($, current, () => null)
+  await update($, readings, () => [])
+}
+
+// A turn's end: the figures, and one more point of history.
 async function takeReading($: EngineInterface) {
-  const { context } = await $.session.usage()
-  if (!context?.window) return
-  const tokens = context.tokens ?? 0
-  const percent = context.percent ?? Math.round((tokens / context.window) * 100)
-  await update($, readings, history => [...history, { tokens, window: context.window, percent }].slice(-HISTORY))
+  const mine = ++ticket
+  const reading = await measure($)
+  if (!reading || mine !== ticket) return
+  await update($, current, () => reading)
+  await update($, readings, history => [...history, reading].slice(-HISTORY))
 }
 
 // What the cache part says with `leftMs` until the cache expires at `expiresAt`
