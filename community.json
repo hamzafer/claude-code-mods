@@ -208,6 +208,15 @@
       "tags": ["band", "toast", "command"]
     },
     {
+      "name": "right-model",
+      "marketplace": "right-model",
+      "repo": "Smery55/right-model",
+      "author": "Smery55",
+      "url": "https://github.com/Smery55/right-model",
+      "description": "Picks the model and effort for each prompt and each subagent, and shows the choice above the prompt, with Lighter and Stronger buttons it learns from. The model only goes up inside a conversation, to spare the prompt cache. An Improve button rewrites your draft before you send it, and /right-model stats counts what changed. Interface in 36 languages. One Haiku call per prompt; Improve calls Opus",
+      "tags": ["band", "command"]
+    },
+    {
       "name": "agent-tree",
       "marketplace": "agent-tree",
       "repo": "MikeGT4/agent-tree",
