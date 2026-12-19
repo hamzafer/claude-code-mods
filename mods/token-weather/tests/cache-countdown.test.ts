@@ -229,4 +229,25 @@ describe('token-weather cache countdown', () => {
     expect(await ui.find({ type: 'Text', text: /cache/ })).toBeUndefined()
     await ui.unmount()
   })
+
+  test('still steps aside in the first turn after a /clear', async ($, on) => {
+    // The engine starts the next conversation with empty session state.
+    let isWiped = false
+    on('state.get', (_$: any, e: any, next: any) => (isWiped && e.key === 'cacheClockOn' ? { value: { value: undefined, version: 0 } } : next(e)))
+    on('state.set', (_$: any, e: any, next: any) => {
+      if (e.key === 'cacheClockOn') isWiped = false
+      return next(e)
+    })
+    on('settings.read', () => ({ value: { statusLine: { command: 'node "/h/.claude/cache-clock/cache-clock.mjs"' } } }) as any)
+    await start($, on)
+    await request($, 0)
+    await $.session.end({ reason: 'clear', sessionId: 's' } as any)
+    isWiped = true
+    await request($, 0)
+    await new Promise(r => setTimeout(r, 50)) // the reading it starts is not awaited
+    const ui = await $.ui.mount({ surface: 'terminal', ...BAND } as any)
+    expect(await ui.find({ type: 'Text', text: /Clear/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /cache/ })).toBeUndefined()
+    await ui.unmount()
+  })
 })
