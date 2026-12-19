@@ -152,7 +152,7 @@ class StatementReader {
     const c = this.command[this.i]!
     const two = this.command.slice(this.i, this.i + 2)
     const kind = quoteKind(c)
-    const here = this.word === null ? /^@(['"‘’‚‛“”„])[ \t]*\r?\n/.exec(this.command.slice(this.i, this.i + 64)) : null
+    const here = this.startsToken() ? /^@(['"‘’‚‛“”„])[ \t]*\r?\n/.exec(this.command.slice(this.i, this.i + 64)) : null
     if (here) this.quoted({ kind: quoteKind(here[1])!, here: true, leads: true }, '', this.i + here[0].length)
     else if (kind) this.quoted({ kind, here: false, leads: this.word === null }, '', this.i + 1)
     else if (c === '#' && (this.word === null || this.i === this.stringEnd)) this.comment('#', '\n')
@@ -219,6 +219,11 @@ class StatementReader {
     }
     this.add(text)
     this.i = i
+  }
+
+  // Whether a token can start here: a new word, or one glued to an operator before it ($x=@", a,@').
+  private startsToken() {
+    return this.word === null || /(^|[=+,])$/.test(this.word[this.word.length - 1]!)
   }
 
   // A comment, `#` to the line break (left to end the statement) or `<#` to `#>`.

@@ -554,6 +554,17 @@ describe('blast-radius on Windows and in PowerShell', () => {
     expect(classifyPowerShell("$x = @'\nRemove-Item -Recurse x\n'@")).toBeNull()
   })
 
+  test('reads a PowerShell here-string glued to the text before it', () => {
+    const targets = (command: string) => classifyPowerShell(command)?.targets
+    expect(targets('$x=@"\nhe said "hi\n"@\nRemove-Item -Recurse x')).toEqual(['x'])
+    expect(targets("$x=@'\nit's\n'@\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(targets("$x+=@'\nit's\n'@\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(targets("Write-Host a,@'\nit's\n'@\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(targets("Write-Host (@'\nit's\n'@)\nRemove-Item -Recurse x")).toEqual(['x'])
+    expect(classifyPowerShell('$x=@"\nRemove-Item -Recurse x\n"@')).toBeNull()
+    expect(classifyPowerShell("$x=@'\nRemove-Item -Recurse x\n'@")).toBeNull()
+  })
+
   test('reads typographic quotes as the plain quotes PowerShell takes them for', () => {
     const targets = (command: string) => classifyPowerShell(command)?.targets
     expect(targets("Write-Host 'x’; Remove-Item -Recurse x")).toEqual(['x'])
