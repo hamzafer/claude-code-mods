@@ -237,10 +237,23 @@ describe('merge-gate', () => {
     expect(read('echo `gh pr merge 42` 7')).toEqual({ pr: '42' })
     expect(read('gh pr merge --body-file <(echo x) 42')).toEqual({ pr: '42' })
     expect(read('gh pr merge fix-x>log')).toEqual({ pr: 'fix-x' })
-    // Run by xargs: the PR comes from stdin
-    for (const command of ['echo 42 | xargs gh pr merge --squash', 'xargs -I{} gh pr merge {}', 'ls | xargs -n1 gh pr merge']) {
+    // Run by xargs, find or parallel: the PR comes from outside the gh command
+    for (const command of [
+      'echo 42 | xargs gh pr merge --squash',
+      'xargs -I{} gh pr merge {}',
+      'ls | xargs -n1 gh pr merge',
+      'printf 1|xargs gh pr merge',
+      'x;find . -exec gh pr merge {} \\;',
+      'a&&parallel gh pr merge ::: 1',
+      'a|/usr/bin/xargs gh pr merge',
+      'find . \\( -name a \\) -exec gh pr merge {} \\;',
+      "find . '(' -name a ')' -exec gh pr merge {} \\;",
+      'find . -type f -name x -mtime -1 -maxdepth 2 -exec gh pr merge {} \\;',
+    ]) {
       expect([command, read(command)]).toEqual([command, null])
     }
+    expect(read('GIT_DIR=/tmp/find gh pr merge 1')).toEqual({ pr: '1' })
+    for (const command of ['sudo -E xargs gh pr merge', 'env -i xargs gh pr merge']) expect([command, read(command)]).toEqual([command, null])
     // A quoted name is read as gh reads it
     expect(read('gh pr merge "fix-x" --squash')).toEqual({ pr: 'fix-x' })
     expect(read(`gh pr merge 'https://github.com/o/r/pull/9'`)).toEqual({ pr: 'https://github.com/o/r/pull/9' })
@@ -273,9 +286,60 @@ describe('merge-gate', () => {
     expect(ran).toEqual([])
   })
 
+  test('merge: path wrappers are detected and external PR sources are held', async ($, on) => {
+    const dirs: Record<string, Dir> = { '/repo': { repo: '/repo', branch: 'main' } }
+    const theirs = 'https://github.com/o/r/pull/1'
+    const { ran } = engine(on, { dirs, prs: { '1': 'https://github.com/repo/pull/1', '1 -R o/r': theirs }, checks: [{ name: 'lint', bucket: 'fail' }] })
+    await start($)
+
+    const missed: string[] = []
+    for (const command of ['/usr/bin/env GH_REPO=o/r gh pr merge 1', '/usr/bin/sudo gh pr merge 1', './timeout 5 gh pr merge 1', 'GIT_DIR=/tmp/find gh pr merge 1']) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      if (!/^merge-gate: held the merge of PR #1:/.test(r.deny ?? '')) missed.push(command)
+    }
+
+    const external = [
+      '/usr/bin/xargs gh pr merge',
+      'find . -name x -exec gh pr merge {} \\;',
+      'find . -execdir gh pr merge {} \\;',
+      '/usr/bin/find . -ok /usr/bin/gh pr merge {} \\;',
+      'find . -okdir gh pr merge {} \\;',
+      'parallel gh pr merge ::: 1 2',
+      'printf "1\\n2\\n" | /usr/bin/parallel gh pr merge',
+      'printf 1|xargs gh pr merge',
+      'x;find . -exec gh pr merge {} \\;',
+      'a&&parallel gh pr merge ::: 1',
+      'a|/usr/bin/xargs gh pr merge',
+      'find . \\( -name a \\) -exec gh pr merge {} \\;',
+      "find . '(' -name a ')' -exec gh pr merge {} \\;",
+      'find . -type f -name x -mtime -1 -maxdepth 2 -exec gh pr merge {} \\;',
+    ]
+    for (const command of external) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      if (!/^merge-gate: could not find the PR/.test(r.deny ?? '')) missed.push(command)
+    }
+    expect(missed).toEqual([])
+    expect(ran).toEqual([])
+  })
+
+  test('path wrappers keep every guarded tool detectable', async ($, on) => {
+    const { ran } = engine(on)
+    const missed: string[] = []
+    for (const [command, deny] of [
+      ['/usr/bin/sudo codex exec "fix it"', /review only/],
+      ['/usr/bin/env codex review --base main', /gpt-5\.6-luna only/],
+      ['./timeout 5 gh pr merge 42', /held the merge of PR #42/],
+    ] as [string, RegExp][]) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      if (!deny.test(r.deny ?? '')) missed.push(command)
+    }
+    expect(missed).toEqual([])
+    expect(ran).toEqual([])
+  })
+
   test('a long command is still read quickly', async ($, on) => {
     engine(on)
-    for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000)]) {
+    for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000), `find ${'x'.repeat(200_000)} -exec gh pr merge {} \\;`]) {
       const t = Date.now()
       await $.tool.call({ tool: 'Bash', command } as any)
       expect(Date.now() - t).toBeLessThan(1000)
