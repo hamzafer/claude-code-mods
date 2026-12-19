@@ -104,6 +104,7 @@ export const register: Register = (on, options) => {
       if ((await read($, lastRequestAt)) === null) {
         // The first request after a /clear or a resume: the new conversation's state starts empty.
         await recallTtl($)
+        await checkCacheClock($)
       }
       await update($, lastRequestAt, () => now)
       restart($, now, now, await ttlMsFor($, override))
