@@ -242,6 +242,15 @@
       "url": "https://github.com/scintle/scintle",
       "description": "Your AI chats, turned into a history of your ideas. You never type an idea in: Scintle finds every idea in your Claude Code sessions on its own and keeps its story (where it started, what you decided, what you dropped) on a board that opens in your browser, so you can pick any idea back up or plan it with its full history. Nothing is read until you say yes; reading uses your own claude -p with no tools, and Research, only when you press it, searches the web",
       "tags": ["band", "command", "pane"]
+    },
+    {
+      "name": "laterbox",
+      "marketplace": "akalongman",
+      "repo": "akalongman/claude-plugins",
+      "author": "akalongman",
+      "url": "https://github.com/akalongman/claude-plugins#plugins",
+      "description": "Park a follow-up note for a later session: /later stores it even in the middle of a turn, a pane works through the queue, and a terminal command reaches the same per-project file",
+      "tags": ["pane", "command"]
     }
   ]
 }
