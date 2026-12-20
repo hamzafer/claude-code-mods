@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { absolute, addPaths, bare, cdOf, gitCOf, shellWord } from '../hooks/register'
+import { absolute, addPaths, cdOf, gitCOf, gitSteps, shellWord } from '../hooks/register'
+import { bare, readings } from '../hooks/quotes'
 import { addedLines, builtin, describe as say, mapStrings, redact } from '../hooks/rules'
 
 // Fake keys, built at run time so no scanner (GitHub push protection included) sees a key in this file.
@@ -386,6 +387,35 @@ describe('secret-guard', () => {
     const r = await $.tool.call({ tool: 'Bash', command: `echo \\" && git add x.env && git commit -m x && echo '"'` } as any)
     expect(asked[0]).toMatch(/Stripe/)
     expect((r as any).deny).toBeTruthy()
+  })
+
+  test("an escaped quote inside $'...' can't hide a commit or a push", async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    const r: any = await $.tool.call({ tool: 'Bash', command: `echo $'it\\'s' && git commit -m 'x'` } as any)
+    expect(asked[0]).toMatch(/This commit adds what looks like an AWS access key/)
+    expect(r.deny).toMatch(/blocked this commit/)
+    await $.tool.call({ tool: 'Bash', command: `echo $'a\\'b' && git -C api push` } as any)
+    expect(asked[1]).toMatch(/This push adds/)
+    expect(runs.some(a => a.includes('log'))).toBe(true)
+  })
+
+  test("text only printed inside $'...' is not taken for git", async ($, on) => {
+    const { ran, asked, runs } = engine(on, { diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    await $.tool.call({ tool: 'Bash', command: `echo $'git commit -m x'` } as any)
+    await $.tool.call({ tool: 'Bash', command: `echo $'a\\tb' 'git push'` } as any)
+    expect(asked).toEqual([])
+    expect(runs.some(a => a.includes('diff') || a.includes('log'))).toBe(false)
+    expect(ran.length).toBe(2)
+  })
+
+  test("readings: today's reading, and one that knows $'...'", () => {
+    // Same length as the command, so a step's place in either is its place in the command.
+    expect(readings(`echo $'it\\'s' && git commit`)).toEqual([`echo $'it\\'s' && git commit`.replace(/'it\\'/, "'___'"), `echo $'_____' && git commit`])
+    // $$ is the PID: the quote after it is a plain one.
+    expect(readings(`echo $$'x'`)[1]).toBe(`echo $$'_'`)
+    // Inside "..." a $' is plain text.
+    expect(readings(`echo "$'" && git push`)[1]).toBe(`echo "__" && git push`)
+    expect(gitSteps(`echo $'it\\'s' && git -C api commit -m x`)).toEqual([{ step: 'commit', dir: 'api' }])
   })
 
   test('addPaths still narrows a commit message written as a quoted heredoc', () => {

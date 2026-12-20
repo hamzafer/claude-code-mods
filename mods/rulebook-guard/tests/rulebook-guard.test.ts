@@ -143,6 +143,25 @@ describe('rulebook-guard', () => {
     expect(ran.map(e => e.command)).toEqual([command])
   })
 
+  test("an escaped quote inside $'...' can't hide an amend", async ($, on) => {
+    const { asked } = engine(on, { answer: 'Block it' })
+    // Inside $'...' a \' is a quote, not the end, so the amend after it runs.
+    const r: any = await $.tool.call({ tool: 'Bash', command: `echo $'it\\'s' && git commit --amend -m 'x'` } as any)
+    expect(r.deny).toMatch(/new commits, not amend/)
+    await $.tool.call({ tool: 'Bash', command: `printf $'a\\'b'; git commit --amend` } as any)
+    // $$ is the PID: its second $ opens no $'...'.
+    await $.tool.call({ tool: 'Bash', command: `echo $$'x' && git commit --amend` } as any)
+    expect(asked.length).toBe(3)
+  })
+
+  test("an amend only printed inside $'...' is not held", async ($, on) => {
+    const { ran, asked } = engine(on)
+    const commands = [`echo $'git commit --amend'`, `echo $'a\\tb' 'git commit --amend'`]
+    for (const command of commands) await $.tool.call({ tool: 'Bash', command } as any)
+    expect(asked).toEqual([])
+    expect(ran.map(e => e.command)).toEqual(commands)
+  })
+
   test('a push with unformatted Python asks first, and Allow once lets it through', async ($, on) => {
     const { ran, asked } = engine(on, { answer: 'Allow once', ruffFails: true })
     await $.tool.call({ tool: 'Bash', command: 'git push' } as any)

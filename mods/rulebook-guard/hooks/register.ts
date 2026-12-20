@@ -6,6 +6,8 @@
 //   4. No personal info (emails, phone numbers) in notes, memory or commits without asking.
 import type { EngineInterface, Register } from 'claude-code'
 
+import { shows } from './quotes'
+
 const PROSE_FILE = /\.(md|mdx|markdown|txt)$/i
 const PROSE_COMMAND = /\bgh\s+(pr|issue)\s+(create|comment|edit|review)\b/
 // `git`, then any global options (`-c k=v`, `-C dir`, `--no-pager`), then the subcommand.
@@ -50,30 +52,30 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     let command = e.command
-    const shell = bare(command) // what the shell runs, without quoted text or heredoc bodies
+    const runs = shows(command) // what the shell runs, without quoted text or heredoc bodies
 
-    if (GIT_AMEND.test(shell)) {
+    if (runs(GIT_AMEND)) {
       if (!(await allow($, 'This is `git commit --amend`. Your rule: make a new commit instead.'))) {
         return { deny: 'rulebook-guard: the user blocked `git commit --amend`. Their rule is new commits, not amend. Make a new commit instead.' }
       }
     }
 
-    if (GIT_COMMIT.test(shell)) {
+    if (runs(GIT_COMMIT)) {
       const found = pii(command)
       if (found && !(await allow($, `This commit message contains what looks like ${found}.`))) {
         return { deny: `rulebook-guard: the user blocked a commit message with ${found}. Personal info needs the user's approval first.` }
       }
     }
 
-    if (GIT_PUSH.test(shell)) {
+    if (runs(GIT_PUSH)) {
       const problems = await unformatted($, await runDir($, command))
       if (problems.length > 0 && !(await allow($, `Not formatted yet: ${problems.join('; ')}. Your rule: format before push.`))) {
         return { deny: `rulebook-guard: the user blocked the push because these are not formatted: ${problems.join('; ')}. Run the formatter(s), commit, then push.` }
       }
     }
 
-    if ((GIT_COMMIT.test(shell) || PROSE_COMMAND.test(shell)) && command.includes('—')) {
-      $.ui.toast(`rulebook-guard: replaced ${count(command)} em dash(es) in the ${GIT_COMMIT.test(shell) ? 'commit message' : 'PR text'}`)
+    if ((runs(GIT_COMMIT) || runs(PROSE_COMMAND)) && command.includes('—')) {
+      $.ui.toast(`rulebook-guard: replaced ${count(command)} em dash(es) in the ${runs(GIT_COMMIT) ? 'commit message' : 'PR text'}`)
       command = undash(command)
     }
 
@@ -88,16 +90,6 @@ export const register: Register = on => {
     $.ui.toast(`rulebook-guard: replaced ${count(args.message)} em dash(es) in the Slack message`)
     return next({ ...e, message: undash(args.message) } as typeof e)
   })
-}
-
-// The command as the shell reads it: heredoc bodies and quoted strings blanked, so text
-// that merely mentions a command (a script, a commit message) is not taken for one.
-export function bare(command: string) {
-  return command
-    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(\n|$)/g, ' ')
-    // One pass from the left, as the shell reads them: a ' inside "…" quotes nothing,
-    // and an escaped character (\') opens no quote.
-    .replace(/\\[\s\S]|"(?:[^"\\]|\\.)*"|'[^']*'/g, m => (m[0] === '\\' ? m : m.charAt(0).repeat(2)))
 }
 
 // "a — b" and "a—b" both read "a, b".
