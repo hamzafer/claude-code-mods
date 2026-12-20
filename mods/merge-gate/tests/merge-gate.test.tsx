@@ -326,6 +326,104 @@ describe('merge-gate', () => {
     expect(ran).toEqual([])
   })
 
+  test('merge: quotes or a backslash in a word, env -S, more wrappers, fd -x and gh api merges are held', async ($, on) => {
+    const dirs: Record<string, Dir> = { '/repo': { repo: '/repo', branch: 'main' } }
+    const theirs = 'https://github.com/o/r/pull/1'
+    const { ran } = engine(on, { dirs, prs: { '1': 'https://github.com/repo/pull/1', '1 -R o/r': theirs }, checks: [{ name: 'lint', bucket: 'fail' }] })
+    await start($)
+    const missed: string[] = []
+    const named = [
+      // read as bash reads the word: empty quotes and backslashes go
+      'g\\h pr merge 1',
+      "''gh pr merge 1",
+      'g""h p\'\'r merge 1',
+      '\\/usr/bin/g\\h pr merge 1',
+      // env -S and --split-string run the string they are given
+      "env -S 'gh pr merge 1'",
+      'env -S "gh pr merge 1"',
+      "/usr/bin/env -iS 'gh pr merge 1'",
+      "env --split-string='gh pr merge 1'",
+      "env --split-string 'gh pr merge 1'",
+      // more wrappers; flock takes a lock file first
+      'doas gh pr merge 1',
+      'doas -u bob gh pr merge 1',
+      'setsid gh pr merge 1',
+      'ionice -c 3 gh pr merge 1',
+      'chronic gh pr merge 1',
+      'watch -n 5 gh pr merge 1',
+      'flock /tmp/l gh pr merge 1',
+      'flock -n /tmp/l gh pr merge 1',
+      '/usr/bin/flock /tmp/l nice gh pr merge 1',
+      // gh api: a PUT on a PR's merge endpoint is a merge of that PR
+      'gh api repos/o/r/pulls/1/merge -X PUT',
+      'gh api -X PUT /repos/o/r/pulls/1/merge',
+      'gh api --method PUT repos/o/r/pulls/1/merge -f merge_method=squash',
+      'gh api --method=put repos/o/r/pulls/1/merge',
+      'gh api -XPUT repos/{owner}/{repo}/pulls/1/merge',
+      'ls; sudo gh api -iX PUT repos/o/r/pulls/1/merge',
+      "gh api 'repos/o/r/pulls/1/merge' -X 'PUT'",
+    ]
+    for (const command of named) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      if (!/^merge-gate: held the merge of PR #1:/.test(r.deny ?? '')) missed.push(command)
+    }
+    const unknown = [
+      "x''args gh pr merge",
+      'xa""rgs gh pr merge',
+      'x\\args gh pr merge',
+      '/usr/bin/\\xargs gh pr merge',
+      'find . -exe\\c gh pr merge 1 \\;',
+      "find . -exec'' gh pr merge 1 \\;",
+      'busybox xargs gh pr merge',
+      'fd -x gh pr merge',
+      'fd . --exec gh pr merge {}',
+      'fd -X gh pr merge',
+      'fd --exec-batch gh pr merge',
+      'gh api repos/o/r/pulls/$N/merge -X PUT',
+      'gh api -X PUT "$ENDPOINT"',
+      'echo repos/o/r/pulls/1/merge | xargs gh api -X PUT',
+      'xargs -I{} gh api -X PUT repos/o/r/pulls/{}/merge',
+      'gh api --hostname ghe.io -X PUT repos/o/r/pulls/1/merge',
+      'gh api -X PUT https://ghe.io/api/v3/repos/o/r/pulls/1/merge',
+    ]
+    for (const command of unknown) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      if (!/^merge-gate: could not find the PR/.test(r.deny ?? '')) missed.push(command)
+    }
+    expect(missed).toEqual([])
+    expect(ran).toEqual([])
+    // Not a merge: these run
+    const pass = [
+      'gh api repos/o/r/pulls/1',
+      'gh api repos/o/r/pulls/1/merge',
+      'gh api -X PUT repos/o/r/topics -f names[]=x',
+      'gh api -X POST repos/o/r/pulls/1/merge',
+      'xargs gh api repos/o/r/issues',
+      'fd -x wc -l',
+      "echo '' gh pr merge 1",
+    ]
+    for (const command of pass) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect({ command, deny: r.deny }).toEqual({ command, deny: undefined })
+    }
+    expect(ran).toEqual(pass)
+  })
+
+  test('prArgs reads a word as bash does and gh api merges', () => {
+    const read = (command: string) => prArgs(bare(command))
+    expect(bare("x''args a\"\"b \\x '' \"\" \\; \\\\y")).toBe("xargs ab x '' \"\" \\; \\\\y")
+    expect(read('ls')).toBeUndefined()
+    expect(read('gh api repos/o/r/pulls/1')).toBeUndefined()
+    expect(read('gh pr merge 1')).toEqual({ pr: '1' })
+    expect(read('cd find && gh pr merge 1')).toEqual({ pr: '1' })
+    expect(read('gh pr merge "$PR"1')).toEqual({ pr: '""1' })
+    expect(read('gh api -X PUT repos/o/r/pulls/7/merge')).toEqual({ pr: '7', repo: 'o/r' })
+    expect(read('gh api -X PUT repos/{owner}/{repo}/pulls/7/merge')).toEqual({ pr: '7' })
+    expect(read('GH_REPO=o/r gh api -X PUT repos/{owner}/{repo}/pulls/7/merge')).toEqual({ pr: '7', repo: 'o/r' })
+    expect(read('gh api repos/o/r/pulls/1; gh api -X PUT repos/x/y/pulls/2/merge')).toEqual({ pr: '2', repo: 'x/y' })
+    expect(read('find . -exec gh api -X PUT repos/o/r/pulls/1/merge \\;')).toBeNull()
+  })
+
   test('path wrappers keep every guarded tool detectable', async ($, on) => {
     const { ran } = engine(on)
     const missed: string[] = []
@@ -343,7 +441,9 @@ describe('merge-gate', () => {
 
   test('a long command is still read quickly', async ($, on) => {
     engine(on)
-    for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000), `find ${'x'.repeat(200_000)} -exec gh pr merge {} \\;`, `find ${'a '.repeat(20_000)}-exec gh pr merge {} \\;`, `find . ${'-name a '.repeat(20_000)}-exec gh pr merge {} \\;`, `${'-exec '.repeat(20_000)}gh pr merge 1`, '\\env '.repeat(20_000)]) {
+    for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000), `find ${'x'.repeat(200_000)} -exec gh pr merge {} \\;`, `find ${'a '.repeat(20_000)}-exec gh pr merge {} \\;`, `find . ${'-name a '.repeat(20_000)}-exec gh pr merge {} \\;`, `${'-exec '.repeat(20_000)}gh pr merge 1`, '\\env '.repeat(20_000),
+      "x''".repeat(30_000), '\\x'.repeat(50_000), `${'-x '.repeat(20_000)}gh pr merge 1`, 'flock a '.repeat(20_000), 'busybox '.repeat(20_000),
+      'gh api -X PUT '.repeat(10_000), `gh api ${'-X PUT '.repeat(20_000)}repos/o/r/pulls/1/merge`, `env -S ${"'a' ".repeat(20_000)}`, `${'env -S '.repeat(20_000)}'x'`]) {
       const t = Date.now()
       await $.tool.call({ tool: 'Bash', command } as any)
       expect(Date.now() - t).toBeLessThan(1000)

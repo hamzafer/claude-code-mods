@@ -328,8 +328,10 @@ A Claude Code hook that holds `gh pr merge` until CI and a Codex review pass.
 - Holds `gh pr merge` until CI is green and Codex reviewed the PR once
 - If either is missing, it asks you: **Hold** or **Merge anyway**
 - With no one to answer, it holds
-- It checks the PR the merge names: by number, URL, branch, `-R` or `GH_REPO`. A PR it can't look up is held; variables, `xargs`, `find -exec` and `parallel` are examples. Wrappers may be named by path
-- `gh api .../merge` is not covered
+- It checks the PR the merge names: by number, URL, branch, `-R` or `GH_REPO`. A PR it can't look up is held; variables, `xargs`, `find -exec`, `fd -x` and `parallel` are examples
+- Wrappers may be named by path or spelled with quotes or a backslash (`x''args`, `g\h`). `env -S`, `doas`, `setsid`, `ionice`, `chronic`, `watch`, `busybox` and `flock <file>` count as wrappers
+- `gh api` with `-X PUT` on `repos/<owner>/<repo>/pulls/<n>/merge` counts as a merge of that PR
+- A merge inside `watch '...'`, `flock <file> -c '...'` or `gh api graphql` is not covered
 - Refuses a `codex review` that doesn't set `-c 'model="gpt-5.6-luna"'`. Reviews run on this one fixed model, so change it in `hooks/register.tsx` to yours
 - Refuses a second review of the same PR
 - The PR is the one checked out where the review runs. `cd <worktree> && codex review ...` counts for that worktree's PR, or its branch before it has a PR
