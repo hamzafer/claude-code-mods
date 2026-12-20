@@ -23,7 +23,7 @@ const USAGE = ['completions', 'decisions', 'embeddings', 'moderations']
 const GAUGE = 10
 const EMPTY: Line = { left: null, start: null, today: 0, last: null, top: null, error: null, isLoaded: false, hasData: false }
 const SETUP =
-  'Needs an OpenAI organization **Admin key** (read-only is enough), from platform.openai.com → Settings → Organization → Admin keys. Put it in `/config` → openai-balance, or in `OPENAI_ADMIN_KEY`, or on macOS in Keychain: `security add-generic-password -a "$USER" -s openai-admin-key -w`.'
+  'Needs an OpenAI organization **Admin key** (read-only is enough), from platform.openai.com → Settings → Organization → Admin keys. Put it in `/config` → openai-balance, or in `OPENAI_ADMIN_KEY` (on Windows: a user environment variable, then restart Claude), or on macOS in Keychain: `security add-generic-password -a "$USER" -s openai-admin-key -w`.'
 
 // The balance you set, and how much of that UTC day's spend it already included.
 type Anchor = { balance: number; dayStart: number; spentBefore: number }
@@ -157,7 +157,9 @@ export const register: Register = (on, options) => {
 
 // The band order file, as the claude-code-mods checklist saves it; [] on any error.
 async function readBandOrder($: EngineInterface): Promise<string[]> {
-  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
+  // Where the checklist saves it: os.homedir() is USERPROFILE on Windows (even when HOME is set) and HOME elsewhere.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), home)
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
 }
 
@@ -411,7 +413,8 @@ async function adminKey($: EngineInterface) {
     const r = await $.process.run(argv).catch(() => null)
     return r && r.exitCode === 0 ? r.stdout.trim() : ''
   }
-  const k = configKey || (await run(['printenv', 'OPENAI_ADMIN_KEY'])) || (await run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']))
+  // $.env.get, not `printenv`: Windows has no printenv.
+  const k = configKey || ((await $.env.get('OPENAI_ADMIN_KEY').catch(() => undefined)) ?? '').trim() || (await run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']))
   if (!k.startsWith('sk-admin-')) throw new NoKey()
   return (key = k)
 }

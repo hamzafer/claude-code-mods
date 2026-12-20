@@ -1,7 +1,7 @@
 {
   "name": "agent-radar",
-  "version": "0.3.3",
-  "description": "One live line above the prompt per running subagent or background shell: its model, time, tool count and what it's doing. /radar shows every agent and its messages.",
+  "version": "0.3.5",
+  "description": "One live line above the prompt per running subagent, background shell or agent CLI (codex exec, grok and the like): its model, time, tool count and what it's doing. /radar shows every agent and its messages.",
   "author": {
     "name": "Hamza Zafar",
     "url": "https://github.com/hamzafer"

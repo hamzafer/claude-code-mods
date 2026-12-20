@@ -18,7 +18,7 @@ Install: `npx claude-code-mods@latest` (tick the mods you want), or `claude plug
 
 ## See what's happening
 
-- [agent-radar](https://hamzafer.github.io/claude-code-mods/mods/agent-radar/): One live line above the prompt per running subagent or background shell: its model, time, tool count and what it's doing. /radar shows every agent and its messages.
+- [agent-radar](https://hamzafer.github.io/claude-code-mods/mods/agent-radar/): One live line above the prompt per running subagent, background shell or agent CLI (codex exec, grok and the like): its model, time, tool count and what it's doing. /radar shows every agent and its messages.
 - [context-bar](https://hamzafer.github.io/claude-code-mods/mods/context-bar/): Your context window as a stacked bar above the prompt, a color per category, with token counts and the compaction point. /context-bar shows or hides it.
 - [browser-lanes](https://hamzafer.github.io/claude-code-mods/mods/browser-lanes/): Shows if this session has a Playwright browser and who holds it. /browser clean closes leftover browsers. A subagent that wants the browser waits until the one using it is done.
 - [md-preview](https://hamzafer.github.io/claude-code-mods/mods/md-preview/): Shows the Markdown files Claude edits, rendered like GitHub, in a pane next to the chat. Before and after side by side. /md opens it.
