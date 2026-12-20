@@ -30,7 +30,7 @@
 
 | | Mod | What it does | Command |
 | --- | --- | --- | --- |
-| 💥 | **blast-radius** | Holds `rm -r`, force pushes and migrations, shows what they'd delete, cancels after 60 s with no answer | |
+| 💥 | **blast-radius** | Holds `rm -r` (and PowerShell's `Remove-Item -Recurse`), force pushes and migrations, shows what they'd delete, cancels after 60 s with no answer | |
 | 🔑 | **secret-guard** | Hides API keys and tokens in tool output before Claude reads them, and asks before a write, commit or push adds one. Uses gitleaks when installed | `/secret-guard` |
 
 ### 💸 Spend less
@@ -82,7 +82,7 @@ Most mods add a live line above the Claude Code prompt, like extra status lines.
 - They stack
 - Each hides when it has nothing to show
 
-To order them, run `npx claude-code-mods@latest` and press `o` in the checklist. Move the cursor with up/down or `j`/`k`, move a band with Shift+up/down or `K`/`J`, and press Enter to save. Esc goes back without saving. The order goes to `<config dir>/claude-code-mods/bands.json`, where the config dir is `CLAUDE_CONFIG_DIR` or `~/.claude`. Restart Claude Code to apply it. Bands not in the file sit on top.
+To order them, run `npx claude-code-mods@latest` and press `o` in the checklist. Move the cursor with up/down or `j`/`k`, move a band with Shift+up/down or `K`/`J`, and press Enter to save. Esc goes back without saving. The order goes to `<config dir>/claude-code-mods/bands.json`, where the config dir is `CLAUDE_CONFIG_DIR` or `~/.claude` (on Windows, `%USERPROFILE%\.claude`). Restart Claude Code to apply it. Bands not in the file sit on top.
 
 ### 🙋 Guards ask before they block
 
