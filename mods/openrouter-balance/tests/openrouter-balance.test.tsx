@@ -4,6 +4,7 @@ import { resetBandOrder } from '../hooks/register'
 
 const NOW = Date.UTC(2026, 9, 7, 0, 5) // 2026-10-07 00:05 UTC, just after the day began
 const KEY = 'sk-or-v1-test'
+const MGMT_KEY = 'sk-or-v1-mgmt-test'
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 140 } }
 
 const ok = (body: object) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } })
@@ -17,14 +18,17 @@ const activity = [
 ]
 
 // Stands for the engine, the key's sources and OpenRouter beneath the mod.
-function engine(on: any, opts: { info?: object; credits?: () => { total_credits: number; total_usage: number }; keyFrom?: 'env' | 'keychain' | 'none'; status?: () => number; creditsRefused?: boolean; creditsStatus?: number ; files?: Record<string, string>; beneath?: unknown}) {
+function engine(on: any, opts: { info?: object; credits?: () => { total_credits: number; total_usage: number }; keyFrom?: 'env' | 'env-management' | 'keychain' | 'none'; status?: () => number; creditsRefused?: boolean; creditsStatus?: number ; files?: Record<string, string>; beneath?: unknown}) {
   const urls: string[] = []
   const auths: string[] = []
   const from = opts.keyFrom ?? 'keychain'
   let now = NOW
   const files = opts.files ?? {}
   resetBandOrder()
-  on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : e.name === 'OPENROUTER_API_KEY' && from === 'env' ? KEY : undefined }))
+  const env: Record<string, string> = { HOME: '/home/me' }
+  if (from === 'env' || from === 'env-management') env.OPENROUTER_API_KEY = KEY
+  if (from === 'env-management') env.OPENROUTER_MANAGEMENT_KEY = MGMT_KEY
+  on('env.get', (_$: any, e: any) => ({ value: env[e.name] }))
   on('fs.exists', (_$: any, e: any) => ({ value: e.path in files }))
   on('fs.read', (_$: any, e: any) => ({ value: files[e.path] ?? '' }))
   on('session.start', (_$: any, e: any) => ({ sessionId: 's', cwd: e.cwd }))
@@ -107,6 +111,13 @@ describe('openrouter-balance', () => {
     const root: any = await ui.drawn()
     expect(root.children.map((c: any) => c.props.key)).toEqual(['band:where-am-i', 'band:openrouter-balance'])
     await ui.unmount()
+  })
+
+  test('a management key in the env wins over an API key there', async ($, on) => {
+    const h = engine(on, { keyFrom: 'env-management', info: management, credits: () => ({ total_credits: 100, total_usage: 25 }) })
+    await start($)
+    expect(h.auths[0]).toBe(`Bearer ${MGMT_KEY}`)
+    expect(await band($)).toMatch(/\$75\.00 of \$100\.00 credit left/)
   })
 
   test('a management key shows the account balance, today and where the money mostly went', async ($, on) => {
