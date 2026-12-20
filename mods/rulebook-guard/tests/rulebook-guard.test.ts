@@ -162,6 +162,31 @@ describe('rulebook-guard', () => {
     expect(ran.map(e => e.command)).toEqual(commands)
   })
 
+  test('a quote inside "$( )" or "` `" can\'t hide an amend', async ($, on) => {
+    const { asked } = engine(on, { answer: 'Block it' })
+    // Inside "…", $( … ) and `…` start their own quotes: the inner ' or " doesn't end the outer ".
+    const r: any = await $.tool.call({ tool: 'Bash', command: `x="$(echo "it's")" && git commit --amend -m 'x'` } as any)
+    expect(r.deny).toMatch(/new commits, not amend/)
+    const commands = [
+      `x="$(echo $'"')" && git commit --amend -m x`,
+      'x="`echo "it\'s"`" && git commit --amend',
+      `x="$(echo "$(echo "it's")")" && git commit --amend`, // nested twice
+      `x="$(echo "(")" && git commit --amend`, // a ( in quotes inside $( ) opens nothing
+      `x="$(case a in a) echo "it's";; esac)" && git commit --amend`, // a case pattern's ) doesn't end $( )
+    ]
+    for (const command of commands) await $.tool.call({ tool: 'Bash', command } as any)
+    expect(asked.length).toBe(1 + commands.length)
+  })
+
+  test('"$( )" with nothing to hide is not held', async ($, on) => {
+    const { ran, asked } = engine(on)
+    // git inside $( ) runs, but only an amend asks; an amend only printed inside $( ) is quoted text.
+    const commands = [`echo "$(date)"`, `x="$(git rev-parse HEAD)" && echo "$x"`, `echo "$(echo 'git commit --amend')"`, 'echo "`echo \'git commit --amend\'`"']
+    for (const command of commands) await $.tool.call({ tool: 'Bash', command } as any)
+    expect(asked).toEqual([])
+    expect(ran.map(e => e.command)).toEqual(commands)
+  })
+
   test('a push with unformatted Python asks first, and Allow once lets it through', async ($, on) => {
     const { ran, asked } = engine(on, { answer: 'Allow once', ruffFails: true })
     await $.tool.call({ tool: 'Bash', command: 'git push' } as any)

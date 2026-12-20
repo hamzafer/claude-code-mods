@@ -410,7 +410,7 @@ describe('secret-guard', () => {
 
   test("readings: today's reading, and one that knows $'...'", () => {
     // Same length as the command, so a step's place in either is its place in the command.
-    expect(readings(`echo $'it\\'s' && git commit`)).toEqual([`echo $'it\\'s' && git commit`.replace(/'it\\'/, "'___'"), `echo $'_____' && git commit`])
+    expect(readings(`echo $'it\\'s' && git commit`)).toEqual([`echo $'it\\'s' && git commit`.replace(/'it\\'/, "'___'"), `echo $'_____' && git commit`, `echo $'_____' && git commit`])
     // $$ is the PID: the quote after it is a plain one.
     expect(readings(`echo $$'x'`)[1]).toBe(`echo $$'_'`)
     // Inside "..." a $' is plain text.
@@ -441,6 +441,57 @@ describe('secret-guard', () => {
     expect(asked.length).toBe(3)
     expect(asked.every(q => /couldn't tell which folder it runs in/.test(q))).toBe(true)
     expect(runs.some(a => a.includes('diff'))).toBe(false)
+  })
+
+  test('a quote inside "$( )" or "` `" can\'t hide a commit or a push', async ($, on) => {
+    const { asked } = engine(on, { answer: 'Block it', diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    const commands = [
+      `x="$(echo $'"')" && git commit -m x`,
+      `x="$(echo "it's")" && git commit -m 'x'`,
+      'x="`echo "it\'s"`" && git push',
+      `x="$(echo "$(echo "it's")")" && git commit -m x`, // nested twice
+    ]
+    for (const command of commands) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect(r.deny).toMatch(/blocked this (commit|push)/)
+    }
+    expect(asked.length).toBe(commands.length)
+    expect(asked.every(q => /adds what looks like an AWS access key/.test(q))).toBe(true)
+  })
+
+  test('a commit run inside "$( )" is scanned; one only printed there is not', async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    await $.tool.call({ tool: 'Bash', command: `echo "$(date)" && echo "$(echo 'git commit -m x')"` } as any)
+    expect(runs.some(a => a.includes('diff'))).toBe(false)
+    const r: any = await $.tool.call({ tool: 'Bash', command: `out="$(git -C api commit -m x)"` } as any)
+    expect(r.deny).toMatch(/blocked this commit/)
+    expect(asked.length).toBe(1)
+  })
+
+  test("the readings keep the command's length, and the nested one reads inside \"$( )\"", () => {
+    const command = `x="$(echo "it's")" && git commit -m 'y'`
+    const shells = readings(command)
+    expect(shells.length).toBe(3)
+    expect(shells.every(s => s.length === command.length)).toBe(true)
+    expect(shells[2]).toBe(`x="$(echo "____")" && git commit -m '_'`)
+    // Never closed: the nested reading hides nothing it isn't sure of.
+    expect(readings(`x="$(echo "a`)[2]).toBe(`x="$(echo "a`)
+    // A long run of openers stays fast.
+    const long = '"$('.repeat(40_000) + "'\"`".repeat(20_000) + ')'.repeat(20_000)
+    const start = performance.now()
+    expect(readings(long)[2].length).toBe(long.length)
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+
+  test('a leading cd into "$( )" or backticks asks: its folder is not known here', async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: '+++ b/a.ts\n+fine\n' })
+    for (const command of ['cd $(echo ../other) && git commit -m x', 'cd `echo ../other` && git commit -m x', 'cd ../$(echo other) && git push']) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect(r.deny).toMatch(/blocked this (commit|push)/)
+    }
+    expect(asked.length).toBe(3)
+    expect(asked.every(q => /couldn't tell which folder it runs in/.test(q))).toBe(true)
+    expect(runs.some(a => a.includes('diff') || a.includes('log'))).toBe(false)
   })
 
   test('addPaths still narrows a commit message written as a quoted heredoc', () => {

@@ -427,8 +427,12 @@ function plainShape(command: string): string | undefined {
   return isPlain ? plain : undefined
 }
 
-// The directory a leading `cd x &&` moves to, if any.
+// The directory a leading `cd x &&` moves to, if any. A `$( … )` or backtick in an unquoted
+// word (`cd $(echo a b)`) runs a command whose output isn't known here: kept as it is, so the
+// folder reads as unknown (runDir: null) and the guard asks.
 export function cdOf(command: string): string | undefined {
+  const lead = /^\s*cd\s+([^\s;&|]*)/.exec(command)?.[1]
+  if (lead && /\$\(|`/.test(lead)) return lead
   const word = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/.exec(command)?.[1]
   return word === undefined ? undefined : shellWord(word)
 }
@@ -467,13 +471,13 @@ function drive(p: string) {
 }
 
 // Where git runs: the session's folder, moved by a leading `cd x &&` and then by `git -C y`.
-// null when it can't be placed (see absolute), or when the folder names a variable or a $'…'
-// (`git -C $HOME/x`): its value isn't known here.
+// null when it can't be placed (see absolute), or when the folder names a variable, a $'…' or
+// a command's output (`git -C $HOME/x`, `cd \`pwd\``): its value isn't known here.
 async function runDir($: EngineInterface, command: string, c: string | undefined): Promise<string | null> {
   const home = (await $.env.get('HOME')) ?? ''
   const join = (base: string, to: string | undefined, native: boolean) => {
     if (to === undefined) return base
-    if (to.includes('$')) return null
+    if (/[$`]/.test(to)) return null
     if (to === '~' || to.startsWith('~/')) return home ? home + to.slice(1) : base
     const at = absolute(base, to, native)
     return at === undefined ? `${base.replace(/\/$/, '')}/${to}` : at
@@ -489,8 +493,8 @@ export function gitCOf(command: string, step: 'commit' | 'push' = 'commit'): str
 }
 
 // Every commit and push call in the command, each with the folder its own `git -C` names.
-// A call either reading shows counts; both keep the command's length, so a call is known by its
-// place. Where the readings read the same call differently (`git -c $'a\' push' commit`), both
+// A call any reading shows counts; each keeps the command's length, so a call is known by its
+// place. Where the readings read the same call differently (`git -c $'a\' push' commit`), all
 // count: the guard checks each step it might be.
 export function gitSteps(command: string): { step: 'commit' | 'push'; dir: string | undefined }[] {
   const calls = new Map<string, { at: number; step: 'commit' | 'push'; dir: string | undefined }>()
