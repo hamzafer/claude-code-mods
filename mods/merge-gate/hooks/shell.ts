@@ -183,8 +183,13 @@ export function bare(command: string): string {
   let i = 0
 
   // A quoted string the shell runs as a command, or a quoted PR-like word: what to keep of it, if anything.
-  const keep = (runs: 'command' | 'words' | null, inner: string) =>
-    runs === 'command' ? `(${bare(inner)})` : runs === 'words' ? bare(inner) : /^[\w./:@+-]+$/.test(inner) ? inner : null
+  // A string joined into the command (eval gh 'pr merge 1') is kept both ways: as words of this
+  // command, and as a command of its own, as which it may also run (eval 'gh pr merge 1').
+  const keep = (runs: 'command' | 'words' | null, inner: string) => {
+    if (runs === null) return /^[\w./:@+-]+$/.test(inner) ? inner : null
+    const code = bare(inner)
+    return runs === 'command' ? `(${code})` : `${code} (${code})`
+  }
   // Empty quotes at i (two characters) inside a word, where bash reads them as nothing.
   const wordChar = (c = ' ') => /[^\s;&|()<>\x60]/.test(c)
   const inWord = () => wordChar(text[i - 1]) || wordChar(text[i + 2])

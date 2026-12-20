@@ -68,8 +68,8 @@ claude plugin install merge-gate@claude-code-mods"><code><span class="ps" aria-h
 <ul class="notes">
 <li>If CI or the review is missing, it asks you: Hold or Merge anyway. With no one to answer, it holds.</li>
 <li>It checks the PR the merge names, by number, URL, branch, -R or GH_REPO. A PR it can&#x27;t look up is held; variables, xargs, find -exec, fd -x and parallel are examples.</li>
-<li>Wrappers may be named by path or spelled with quotes or a backslash. env -S, doas, setsid, ionice, chronic, watch, busybox and flock &lt;file&gt; count as wrappers.</li>
-<li>gh api with -X PUT on repos/&lt;owner&gt;/&lt;repo&gt;/pulls/&lt;n&gt;/merge counts as a merge of that PR. A merge inside watch &#x27;...&#x27;, flock &lt;file&gt; -c &#x27;...&#x27; or gh api graphql is not covered.</li>
+<li>Wrappers may be named by path or spelled with quotes, a backslash or a backslash-newline. env -S, doas, setsid, ionice, chronic, watch, eval, busybox and flock [options] &lt;file&gt; count as wrappers. A string run as a command counts too: bash -c, env -S, eval, watch and flock -c.</li>
+<li>gh api with -X PUT on repos/&lt;owner&gt;/&lt;repo&gt;/pulls/&lt;n&gt;/merge counts as a merge of that PR. A command that merges more than one PR is held. A merge through gh api graphql is not covered.</li>
 <li>Refuses a codex review that doesn&#x27;t set the one fixed model. Change the model in hooks/register.tsx to yours.</li>
 <li>Refuses a second review of the same PR, and any codex exec.</li>
 <li>Refuses any review while ~/.codex/config.toml points at a local Ollama server.</li>
