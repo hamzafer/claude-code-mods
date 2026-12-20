@@ -221,9 +221,10 @@ class StatementReader {
     this.i = i
   }
 
-  // Whether a token can start here: a new word, or one glued to an operator before it ($x=@", a,@').
+  // Whether a token can start here: a new word, or one glued to what comes before it:
+  // an operator ($x=@", a,@'), a cast ([string]@") or a parameter's colon (-Object:@').
   private startsToken() {
-    return this.word === null || /(^|[=+,])$/.test(this.word[this.word.length - 1]!)
+    return this.word === null || /(^|[=+,:\]])$/.test(this.word[this.word.length - 1]!)
   }
 
   // A comment, `#` to the line break (left to end the statement) or `<#` to `#>`.
