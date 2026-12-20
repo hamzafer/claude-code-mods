@@ -294,7 +294,7 @@ export function prArgs(shell: string): { pr?: string; repo?: string } | null {
     }
   }
   const head = m[0].split(/\s+/)
-  if (FIND_ACTIONS.includes(head[0])) return null // find -exec gh pr merge {}: the PR is a file find names
+  if (FIND_ACTIONS.includes(head[0] ?? '')) return null // find -exec gh pr merge {}: the PR is a file find names
   const gh = head.findIndex(w => /(?:^|[^\w-])gh$/.test(w))
   for (const word of head.slice(0, gh)) {
     const command = /[^/({`;&|\s]+$/.exec(word)?.[0]?.replace(/^\\/, '') // \xargs runs xargs
