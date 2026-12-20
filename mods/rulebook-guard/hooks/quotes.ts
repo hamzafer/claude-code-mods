@@ -8,10 +8,14 @@
 const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(\n|$)/g
 // One pass from the left, as the shell reads them: a ' inside "…" quotes nothing,
 // and an escaped character (\') opens no quote.
-const QUOTES = /\\[\s\S]|"(?:[^"\\]|\\.)*"|'[^']*'/g
-// The same, plus bash's $'…': inside it \' is a quote, not its end. `$$` is the PID, so its
-// second $ opens none.
-const ANSI_C_QUOTES = /\\[\s\S]|\$\$|\$'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\.)*"|'[^']*'/g
+const ESCAPED = String.raw`\\[\s\S]`
+const DOUBLE = String.raw`"(?:[^"\\]|\\.)*"`
+const SINGLE = String.raw`'[^']*'`
+// Bash's $'…': inside it \' is a quote, not its end. `$$` is the PID, so its second $ opens none.
+const ANSI_C = String.raw`\$\$|\$'(?:[^'\\]|\\[\s\S])*'`
+const QUOTES = new RegExp([ESCAPED, DOUBLE, SINGLE].join('|'), 'g')
+// The same, plus $'…', tried before a plain ' so it reads the whole $'…'.
+const ANSI_C_QUOTES = new RegExp([ESCAPED, ANSI_C, DOUBLE, SINGLE].join('|'), 'g')
 
 // Today's reading, which knows no $'…'.
 export function bare(command: string) {

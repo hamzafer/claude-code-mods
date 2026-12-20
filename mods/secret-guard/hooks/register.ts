@@ -467,11 +467,13 @@ function drive(p: string) {
 }
 
 // Where git runs: the session's folder, moved by a leading `cd x &&` and then by `git -C y`.
-// null when it can't be placed (see absolute).
+// null when it can't be placed (see absolute), or when the folder names a variable or a $'…'
+// (`git -C $HOME/x`): its value isn't known here.
 async function runDir($: EngineInterface, command: string, c: string | undefined): Promise<string | null> {
   const home = (await $.env.get('HOME')) ?? ''
   const join = (base: string, to: string | undefined, native: boolean) => {
-    if (to === undefined || to.includes('$')) return base
+    if (to === undefined) return base
+    if (to.includes('$')) return null
     if (to === '~' || to.startsWith('~/')) return home ? home + to.slice(1) : base
     const at = absolute(base, to, native)
     return at === undefined ? `${base.replace(/\/$/, '')}/${to}` : at
@@ -487,19 +489,22 @@ export function gitCOf(command: string, step: 'commit' | 'push' = 'commit'): str
 }
 
 // Every commit and push call in the command, each with the folder its own `git -C` names.
-// A call either reading shows counts; both keep the command's length, so a call is known by its place.
+// A call either reading shows counts; both keep the command's length, so a call is known by its
+// place. Where the readings read the same call differently (`git -c $'a\' push' commit`), both
+// count: the guard checks each step it might be.
 export function gitSteps(command: string): { step: 'commit' | 'push'; dir: string | undefined }[] {
-  const calls = new Map<number, { step: 'commit' | 'push'; dir: string | undefined }>()
+  const calls = new Map<string, { at: number; step: 'commit' | 'push'; dir: string | undefined }>()
   for (const m of readings(command).flatMap(shell => [...shell.matchAll(GIT_STEP)])) {
-    if (!m.indices?.[1] || calls.has(m.index)) continue
+    if (!m.indices?.[1]) continue
     const [from, to] = m.indices[1]
     // A shell word: quoted parts and bare parts run together, as in `"a b"/c`.
     const opts = [...command.slice(from, to).matchAll(/(?:^|[ \t])-C[ \t]+((?:"[^"]*"|'[^']*'|[^\s"'])+)/g)]
     const word = opts.at(-1)?.[1]
     const dir = word === undefined ? undefined : shellWord(word)
-    calls.set(m.index, { step: m[2] as 'commit' | 'push', dir })
+    const step = m[2] as 'commit' | 'push'
+    calls.set(`${m.index} ${step} ${dir}`, { at: m.index, step, dir })
   }
-  return [...calls].sort(([a], [b]) => a - b).map(([, call]) => call)
+  return [...calls.values()].sort((a, b) => a.at - b.at).map(({ step, dir }) => ({ step, dir }))
 }
 
 function short(path: string) {

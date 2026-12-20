@@ -418,6 +418,31 @@ describe('secret-guard', () => {
     expect(gitSteps(`echo $'it\\'s' && git -C api commit -m x`)).toEqual([{ step: 'commit', dir: 'api' }])
   })
 
+  test("a git call the two readings read differently counts as both steps: the commit is scanned", async ($, on) => {
+    // Today's reading sees `git -c $'…' push`; the $'…' one sees `git -c $'…' commit`.
+    const command = `git -c $'a.b=x\\' push' commit -m y`
+    expect(gitSteps(command)).toEqual([
+      { step: 'push', dir: undefined },
+      { step: 'commit', dir: undefined },
+    ])
+    // Allowed past the push's ask, the commit is still asked about: its staged diff was read.
+    const { asked, runs } = engine(on, { answer: 'Allow once', diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    await $.tool.call({ tool: 'Bash', command } as any)
+    expect(runs.some(a => a.includes('diff'))).toBe(true)
+    expect(asked.some(q => /This commit adds what looks like an AWS access key/.test(q))).toBe(true)
+  })
+
+  test("a folder named by a variable or a $'...' can't be placed, so the guard asks", async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: '+++ b/a.ts\n+fine\n' })
+    for (const command of [`git -C $'../other' commit -m x`, `git -C $HOME/x commit -m x`, `cd $X && git commit -m x`]) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect(r.deny).toMatch(/blocked this commit/)
+    }
+    expect(asked.length).toBe(3)
+    expect(asked.every(q => /couldn't tell which folder it runs in/.test(q))).toBe(true)
+    expect(runs.some(a => a.includes('diff'))).toBe(false)
+  })
+
   test('addPaths still narrows a commit message written as a quoted heredoc', () => {
     expect(addPaths("git add a.ts b.md && git commit -m \"$(cat <<'EOF'\nAdd a; run `x` with $HOME\nEOF\n)\" && git push")).toEqual(['a.ts', 'b.md'])
     expect(addPaths("cd app && git add 'b c.md' && git commit -m 'fix (x) & y' && git status")).toEqual(['b c.md'])
