@@ -12,17 +12,19 @@ import { bandsFile, orderRows, parseOrder, stackBands } from './bands'
 const LUNA = 'gpt-5.6-luna'
 
 // A command counts only where the shell starts one: at the start, after ; & | ( { or a backtick,
-// or on a new line. Before it may come VAR=x, wrappers (sudo, env, npx, timeout 900, nohup, xargs...),
-// shell keywords (if, then, !...), options and numbers; between the tool and its subcommand,
-// global options (codex -c k=v exec, gh -R o/r pr merge).
+// on a new line, or after find's -exec, -execdir, -ok or -okdir (whatever find's expression before it).
+// Before it may come VAR=x, wrappers (sudo, env, npx, timeout 900, nohup, xargs...), shell keywords
+// (if, then, !...), options and numbers, any of them escaped (\env); between the tool and its
+// subcommand, global options (codex -c k=v exec, gh -R o/r pr merge).
 // Words are bounded by [^\s;&|()] and the prefix is capped, so a long command cannot make the match slow.
-const START = String.raw`(?:^|[\n;&|({\x60])[ \t]*`
+// Commands that run gh with the PR as their own input, so merge-gate can't tell which PR it is.
+const PR_FROM_INPUT = ['xargs', 'parallel'] // wrappers: xargs gh pr merge
+const FIND_ACTIONS = ['-exec', '-execdir', '-ok', '-okdir'] // find . -exec gh pr merge {} \;
+const START = String.raw`(?:^|[\n;&|({\x60]|(?<!\S)(?:${FIND_ACTIONS.join('|')})(?=[ \t]))[ \t]*`
 const WORD = String.raw`[^\s;&|()\x60]`
 const PATH = String.raw`(?:${WORD}*/)?`
-const WRAPPERS = 'sudo|env|npx|bunx|pnpx|time|timeout|nohup|nice|caffeinate|stdbuf|xargs|parallel|command|builtin|exec|if|elif|while|until|then|do|else|!'
-const FIND_WORD = String.raw`(?:${WORD}+|\\[()])`
-const FIND_EXEC = String.raw`${PATH}find(?![\w-])(?:[ \t]+${FIND_WORD}){0,16}[ \t]+-(?:exec(?:dir)?|ok(?:dir)?)(?![\w-])`
-const PREFIX = String.raw`(?:(?:${FIND_EXEC}|\w+=${WORD}*|${PATH}(?:${WRAPPERS})(?![\w-])|-${WORD}+(?:[ \t]+[^\s;&|()\x60-]${WORD}*)?|\d[\w.]*)[ \t]+){0,8}`
+const WRAPPERS = `sudo|env|npx|bunx|pnpx|time|timeout|nohup|nice|caffeinate|stdbuf|${PR_FROM_INPUT.join('|')}|command|builtin|exec|if|elif|while|until|then|do|else|!`
+const PREFIX = String.raw`(?:(?:\w+=${WORD}*|\\?${PATH}(?:${WRAPPERS})(?![\w-])|-${WORD}+(?:[ \t]+[^\s;&|()\x60-]${WORD}*)?|\d[\w.]*)[ \t]+){0,8}`
 const OPTS = String.raw`(?:\s+-\S+(?:\s+[^\s;&|)\x60-]\S*)?)*`
 const at = (tool: string, ...sub: string[]) =>
   new RegExp(START + PREFIX + String.raw`\\?${PATH}` + tool + sub.map(s => OPTS + String.raw`\s+` + s).join('') + String.raw`(?![\w-])`)
@@ -262,7 +264,6 @@ export function bare(command: string): string {
 // GH_HOST or a GH_REPO set earlier in the command, or a quote or $( left open.
 const VALUE_OPTS = new Set(['--body', '--body-file', '--subject', '--author-email', '--match-head-commit', '--repo'])
 const SHORT_VALUE_OPTS = 'bFtAR'
-const EXTERNAL_PR = new Set(['xargs', 'parallel', 'find'])
 export function prArgs(shell: string): { pr?: string; repo?: string } | null {
   const m = GH_MERGE.exec(shell)
   if (!m) return {}
@@ -291,16 +292,17 @@ export function prArgs(shell: string): { pr?: string; repo?: string } | null {
     }
   }
   const head = m[0].split(/\s+/)
+  if (FIND_ACTIONS.includes(head[0])) return null // find -exec gh pr merge {}: the PR is a file find names
   const gh = head.findIndex(w => /(?:^|[^\w-])gh$/.test(w))
   for (const word of head.slice(0, gh)) {
-    const command = /[^/({`;&|\s]+$/.exec(word)?.[0]
+    const command = /[^/({`;&|\s]+$/.exec(word)?.[0]?.replace(/^\\/, '') // \xargs runs xargs
     const repo = /^GH_REPO=([^"'$]+)$/.exec(word)?.[1]
     if (repo) named.repo = repo
     else if (/GH_(?:REPO|HOST)/.test(word)) return null
     // env -i, env - or sudo after GH_REPO=: gh may run without it, so it is not the repo checked
     else if (named.repo && /^(?:-i|-|--ignore-environment)$|(?:^|[^\w-])sudo$/.test(word)) return null
     if (/(?:^|[;&|({`])\w+=/.test(word)) continue
-    if (command !== undefined && EXTERNAL_PR.has(command)) return null
+    if (command !== undefined && PR_FROM_INPUT.includes(command)) return null
   }
   read(head.slice(gh + 1), false) // options before merge: gh -R o/r pr merge
   const inBacktick = (shell.slice(0, m.index + 1).match(/(?<!\\)\x60/g)?.length ?? 0) % 2 === 1

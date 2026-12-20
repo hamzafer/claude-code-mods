@@ -5,6 +5,35 @@ import { bare, cdTargets, commandWords, countChecks, isOllama, prArgs, resetBand
 const LUNA_REVIEW = `codex review -c 'model="gpt-5.6-luna"' --base main --title "Add mods"`
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 140 } }
 
+// gh pr merge run by a command that supplies the PR (xargs, parallel, find -exec): merge-gate can't
+// tell which PR it is, so these are held as "could not find the PR".
+const EXTERNAL_PR = [
+  '/usr/bin/xargs gh pr merge',
+  'find . -name x -exec gh pr merge {} \\;',
+  'find . -execdir gh pr merge {} \\;',
+  '/usr/bin/find . -ok /usr/bin/gh pr merge {} \\;',
+  'find . -okdir gh pr merge {} \\;',
+  'parallel gh pr merge ::: 1 2',
+  'printf "1\\n2\\n" | /usr/bin/parallel gh pr merge',
+  'printf 1|xargs gh pr merge',
+  'x;find . -exec gh pr merge {} \\;',
+  'a&&parallel gh pr merge ::: 1',
+  'a|/usr/bin/xargs gh pr merge',
+  'find . \\( -name a \\) -exec gh pr merge {} \\;',
+  "find . '(' -name a ')' -exec gh pr merge {} \\;",
+  'find . -type f -name x -mtime -1 -maxdepth 2 -exec gh pr merge {} \\;',
+  // find's expression can be any length, and hold any word
+  'find a b c d e f g h i j k l m n o p q -exec gh pr merge 1 \\;',
+  'find . -name a -name b -name c -name d -name e -name f -name g -name h -name i -exec gh pr merge 1 \\;',
+  'find . -newer x\\;y -exec gh pr merge 1 \\;',
+  'find . -exec env gh pr merge 1 \\;',
+  // escaped wrappers and find
+  '\\xargs gh pr merge',
+  'ls | \\parallel gh pr merge',
+  '\\find . -exec gh pr merge 1 \\;',
+  'sudo \\xargs gh pr merge',
+]
+
 // A folder git and gh know: its main checkout, its branch and that branch's open PR (if any).
 type Dir = { repo: string; branch: string; pr?: number }
 
@@ -238,20 +267,11 @@ describe('merge-gate', () => {
     expect(read('gh pr merge --body-file <(echo x) 42')).toEqual({ pr: '42' })
     expect(read('gh pr merge fix-x>log')).toEqual({ pr: 'fix-x' })
     // Run by xargs, find or parallel: the PR comes from outside the gh command
-    for (const command of [
-      'echo 42 | xargs gh pr merge --squash',
-      'xargs -I{} gh pr merge {}',
-      'ls | xargs -n1 gh pr merge',
-      'printf 1|xargs gh pr merge',
-      'x;find . -exec gh pr merge {} \\;',
-      'a&&parallel gh pr merge ::: 1',
-      'a|/usr/bin/xargs gh pr merge',
-      'find . \\( -name a \\) -exec gh pr merge {} \\;',
-      "find . '(' -name a ')' -exec gh pr merge {} \\;",
-      'find . -type f -name x -mtime -1 -maxdepth 2 -exec gh pr merge {} \\;',
-    ]) {
+    for (const command of ['echo 42 | xargs gh pr merge --squash', 'xargs -I{} gh pr merge {}', 'ls | xargs -n1 gh pr merge', ...EXTERNAL_PR]) {
       expect([command, read(command)]).toEqual([command, null])
     }
+    // A folder or branch named like one is not one
+    for (const command of ['cd find && gh pr merge 1', 'git checkout parallel && gh pr merge 1']) expect([command, read(command)]).toEqual([command, { pr: '1' }])
     expect(read('GIT_DIR=/tmp/find gh pr merge 1')).toEqual({ pr: '1' })
     for (const command of ['sudo -E xargs gh pr merge', 'env -i xargs gh pr merge']) expect([command, read(command)]).toEqual([command, null])
     // A quoted name is read as gh reads it
@@ -293,28 +313,12 @@ describe('merge-gate', () => {
     await start($)
 
     const missed: string[] = []
-    for (const command of ['/usr/bin/env GH_REPO=o/r gh pr merge 1', '/usr/bin/sudo gh pr merge 1', './timeout 5 gh pr merge 1', 'GIT_DIR=/tmp/find gh pr merge 1']) {
+    for (const command of ['/usr/bin/env GH_REPO=o/r gh pr merge 1', '/usr/bin/sudo gh pr merge 1', './timeout 5 gh pr merge 1', 'GIT_DIR=/tmp/find gh pr merge 1', '\\env gh pr merge 1', '\\sudo \\env GH_REPO=o/r gh pr merge 1', 'cd find && gh pr merge 1', 'git checkout parallel && gh pr merge 1']) {
       const r: any = await $.tool.call({ tool: 'Bash', command } as any)
       if (!/^merge-gate: held the merge of PR #1:/.test(r.deny ?? '')) missed.push(command)
     }
 
-    const external = [
-      '/usr/bin/xargs gh pr merge',
-      'find . -name x -exec gh pr merge {} \\;',
-      'find . -execdir gh pr merge {} \\;',
-      '/usr/bin/find . -ok /usr/bin/gh pr merge {} \\;',
-      'find . -okdir gh pr merge {} \\;',
-      'parallel gh pr merge ::: 1 2',
-      'printf "1\\n2\\n" | /usr/bin/parallel gh pr merge',
-      'printf 1|xargs gh pr merge',
-      'x;find . -exec gh pr merge {} \\;',
-      'a&&parallel gh pr merge ::: 1',
-      'a|/usr/bin/xargs gh pr merge',
-      'find . \\( -name a \\) -exec gh pr merge {} \\;',
-      "find . '(' -name a ')' -exec gh pr merge {} \\;",
-      'find . -type f -name x -mtime -1 -maxdepth 2 -exec gh pr merge {} \\;',
-    ]
-    for (const command of external) {
+    for (const command of EXTERNAL_PR) {
       const r: any = await $.tool.call({ tool: 'Bash', command } as any)
       if (!/^merge-gate: could not find the PR/.test(r.deny ?? '')) missed.push(command)
     }
@@ -339,7 +343,7 @@ describe('merge-gate', () => {
 
   test('a long command is still read quickly', async ($, on) => {
     engine(on)
-    for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000), `find ${'x'.repeat(200_000)} -exec gh pr merge {} \\;`]) {
+    for (const command of ['; x=1'.repeat(20_000), `;${'\n'.repeat(30_000)}`, '-a '.repeat(20_000), `find ${'x'.repeat(200_000)} -exec gh pr merge {} \\;`, `find ${'a '.repeat(20_000)}-exec gh pr merge {} \\;`, `find . ${'-name a '.repeat(20_000)}-exec gh pr merge {} \\;`, `${'-exec '.repeat(20_000)}gh pr merge 1`, '\\env '.repeat(20_000)]) {
       const t = Date.now()
       await $.tool.call({ tool: 'Bash', command } as any)
       expect(Date.now() - t).toBeLessThan(1000)
