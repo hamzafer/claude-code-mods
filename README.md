@@ -8,6 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT"></a>
   <a href="https://github.com/hamzafer/claude-code-mods/actions/workflows/ci.yml"><img src="https://github.com/hamzafer/claude-code-mods/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
+<p align="center">⭐ <b>Featured by <a href="https://www.youtube.com/watch?v=OMfU5iq8Eik&amp;t=28s">RoboNuggets</a></b> (~1M views)</p>
 
 <a id="mission-control"></a>
 
