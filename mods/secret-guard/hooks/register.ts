@@ -364,9 +364,7 @@ export function addPaths(raw: string): string[] {
   if (command === undefined || command.includes('<<')) return []
   const shell = bare(command)
   // A `cd` (or pushd/popd) after the start moves the add away from where the commit runs.
-  const cds = [...shell.matchAll(/(^|[;&|(\n])\s*(cd|pushd|popd)\b/g)]
-  // Only a leading `cd x &&` is allowed: the commit follows that one too.
-  if (cds.length > 1 || (cds.length === 1 && (cds[0]?.[1] !== '' || cdOf(command) === undefined))) return []
+  if (cdSteps(shell, command) === null) return []
   if (/\\\n/.test(command)) return []
   const out: string[] = []
   const re = new RegExp(`${GIT}add\\b`, 'g')
@@ -427,14 +425,29 @@ function plainShape(command: string): string | undefined {
   return isPlain ? plain : undefined
 }
 
-// The directory a leading `cd x &&` moves to, if any. A `$( … )` or backtick in an unquoted
-// word (`cd $(echo a b)`) runs a command whose output isn't known here: kept as it is, so the
-// folder reads as unknown (runDir: null) and the guard asks.
+// The directory a leading `cd x` moves to, if any: `cd [-L|-P] [--] x` then `&&`, `||`, `;`
+// or a line break. A `$( … )` or backtick in an unquoted word (`cd $(echo a b)`) runs a command
+// whose output isn't known here: kept as it is, so the folder reads as unknown (runDir: null)
+// and the guard asks. `cd -` (to $OLDPWD) and any other shape is undefined.
+const CD_LEAD = /^\s*cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+/
 export function cdOf(command: string): string | undefined {
-  const lead = /^\s*cd\s+([^\s;&|]*)/.exec(command)?.[1]
+  const rest = command.slice(CD_LEAD.exec(command)?.[0].length ?? command.length)
+  if (rest === '') return undefined
+  const lead = /^[^\s;&|]*/.exec(rest)?.[0]
   if (lead && /\$\(|`/.test(lead)) return lead
-  const word = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/.exec(command)?.[1]
-  return word === undefined ? undefined : shellWord(word)
+  const word = /^("[^"]+"|'[^']+'|[^\s;&|]+)[ \t]*(?:&&|\|\||;|\n)/.exec(rest)?.[1]
+  return word === undefined || word === '-' ? undefined : shellWord(word)
+}
+
+// The one leading `cd` the command holds, as cdOf places it: undefined when there is no
+// `cd`, `pushd` or `popd` step at all, null when there is one it can't place (one after the
+// start, more than one, or a shape cdOf doesn't read). `shell` is the command with its quoted
+// text blanked (bare), so a commit message that mentions `cd x` isn't a step.
+function cdSteps(shell: string, command: string): string | null | undefined {
+  const cds = [...shell.matchAll(/(^|[;&|(\n])\s*(cd|pushd|popd)\b/g)]
+  if (cds.length === 0) return undefined
+  if (cds.length > 1 || cds[0]?.[1] !== '') return null
+  return cdOf(command) ?? null
 }
 
 // A shell word as bash hands it on: quotes dropped, and outside them `\x` read as `x`. So an
@@ -470,7 +483,7 @@ function drive(p: string) {
   return /^[A-Za-z]:/.test(p) && (p[2] === '/' || p.charCodeAt(2) === 92)
 }
 
-// Where git runs: the session's folder, moved by a leading `cd x &&` and then by `git -C y`.
+// Where git runs: the session's folder, moved by a leading `cd x` and then by `git -C y`.
 // null when it can't be placed (see absolute), or when the folder names a variable, a $'…' or
 // a command's output (`git -C $HOME/x`, `cd \`pwd\``): its value isn't known here.
 async function runDir($: EngineInterface, command: string, c: string | undefined): Promise<string | null> {
@@ -482,7 +495,9 @@ async function runDir($: EngineInterface, command: string, c: string | undefined
     const at = absolute(base, to, native)
     return at === undefined ? `${base.replace(/\/$/, '')}/${to}` : at
   }
-  const dir = join(await $.session.cwd(), cdOf(command), false)
+  const cd = cdSteps(bare(command), command)
+  if (cd === null) return null
+  const dir = join(await $.session.cwd(), cd, false)
   return dir === null ? null : join(dir, c, true)
 }
 
