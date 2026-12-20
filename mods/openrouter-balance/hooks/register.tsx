@@ -22,7 +22,7 @@ const BRAND = '#8b9cff' // periwinkle: apart from the green gauge and openai-bal
 const GAUGE = 10
 const EMPTY: Line = { kind: null, left: null, start: null, today: null, month: null, since: null, top: null, error: null, isLoaded: false, hasData: false }
 const SETUP =
-  'Needs an OpenRouter key. A **management key** (openrouter.ai → Settings → Management keys) shows the account balance and spend by model; a regular API key shows its own spend and limit. Put it in `/config` → openrouter-balance, or in `OPENROUTER_MANAGEMENT_KEY` or `OPENROUTER_API_KEY`, or on macOS in Keychain: `security add-generic-password -a "$USER" -s openrouter-key -w`.'
+  'Needs an OpenRouter key. A **management key** (openrouter.ai → Settings → Management keys) shows the account balance and spend by model; a regular API key shows its own spend and limit. Put it in `/config` → openrouter-balance, or in `OPENROUTER_MANAGEMENT_KEY` or `OPENROUTER_API_KEY` (on Windows: a user environment variable, then restart Claude), or on macOS in Keychain: `security add-generic-password -a "$USER" -s openrouter-key -w`.'
 
 // The account's all-time usage when this UTC day was first seen, so today's spend is the difference.
 type Mark = { day: number; usage: number; at: number }
@@ -152,7 +152,9 @@ export const register: Register = (on, options) => {
 
 // The band order file, as the claude-code-mods checklist saves it; [] on any error.
 async function readBandOrder($: EngineInterface): Promise<string[]> {
-  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
+  // Where the checklist saves it: os.homedir() is USERPROFILE on Windows (even when HOME is set) and HOME elsewhere.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), home)
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
 }
 
@@ -346,10 +348,12 @@ async function apiKey($: EngineInterface) {
     const r = await $.process.run(argv).catch(() => null)
     return r && r.exitCode === 0 ? r.stdout.trim() : ''
   }
+  // The process env through $.env.get, not `printenv`: Windows has no printenv. '' when unset.
+  const env = async (value: Promise<string | undefined>) => ((await value.catch(() => undefined)) ?? '').trim()
   const k =
     configKey ||
-    (await run(['printenv', 'OPENROUTER_MANAGEMENT_KEY'])) ||
-    (await run(['printenv', 'OPENROUTER_API_KEY'])) ||
+    (await env($.env.get('OPENROUTER_MANAGEMENT_KEY'))) ||
+    (await env($.env.get('OPENROUTER_API_KEY'))) ||
     (await run(['security', 'find-generic-password', '-s', KEYCHAIN_SERVICE, '-w']))
   if (!k.startsWith('sk-or-')) throw new NoKey()
   if (lastKey && k !== lastKey) {

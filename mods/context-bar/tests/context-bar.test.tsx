@@ -32,11 +32,11 @@ const BREAKDOWN = {
 }
 
 // Stands for the engine beneath the mod.
-function engine(on: any, store: Record<string, unknown> = {}, files: Record<string, string> = {}, beneath?: unknown) {
+function engine(on: any, store: Record<string, unknown> = {}, files: Record<string, string> = {}, beneath?: unknown, env: Record<string, string> = { HOME: '/home/me' }) {
   const asked: unknown[] = []
   const reads: string[] = []
   resetBandOrder()
-  on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }))
+  on('env.get', (_$: any, e: any) => ({ value: env[e.name] }))
   on('fs.exists', (_$: any, e: any) => ({ value: e.path in files }))
   on('fs.read', (_$: any, e: any) => (reads.push(e.path), { value: files[e.path] ?? '' }))
   on('session.start', (_$: any, e: any) => ({ sessionId: 's', cwd: e.cwd }))
@@ -129,6 +129,18 @@ describe('context-bar', () => {
     const band = await $.ui.mount({ plugin: 'context-bar', surface: 'terminal', ...BAND } as any)
     const root: any = await band.drawn()
     expect(root.children.map((c: any) => c.props.key)).toEqual(['band:context-bar', 'band:where-am-i'])
+    await band.unmount()
+  })
+
+  test('on Windows reads the order file under USERPROFILE, where the checklist saves it, even with HOME set', async ($, on) => {
+    const file = '/profile/me/.claude/claude-code-mods/bands.json'
+    const { reads } = engine(on, {}, { [file]: '{"order":["context-bar"]}' }, undefined, { USERPROFILE: '/profile/me', HOME: '/home/me' })
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' } as any)
+    await settle()
+    const band = await $.ui.mount({ plugin: 'context-bar', surface: 'terminal', ...BAND } as any)
+    await band.drawn()
+    await settle()
+    expect(reads).toEqual([file])
     await band.unmount()
   })
 

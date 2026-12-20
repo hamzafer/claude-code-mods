@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { absolute, addPaths, bare, cdOf, gitCOf, shellWord } from '../hooks/register'
+import { absolute, addPaths, cdOf, gitCOf, gitSteps, shellWord } from '../hooks/register'
+import { bare, readings } from '../hooks/quotes'
 import { addedLines, builtin, describe as say, mapStrings, redact } from '../hooks/rules'
 
 // Fake keys, built at run time so no scanner (GitHub push protection included) sees a key in this file.
@@ -134,6 +135,10 @@ describe('secret-guard', () => {
     expect(redact(`a ${GH} b ${GH}`, f)).toBe('a [hidden by secret-guard: GitHub token] b [hidden by secret-guard: GitHub token]')
     expect(say([{ kind: 'GitHub token', secret: 'x' }])).toBe('a GitHub token')
     expect(say([{ kind: 'AWS access key', secret: 'x' }, { kind: 'AWS access key', secret: 'y' }, { kind: 'JWT', secret: 'z' }])).toBe('2 AWS access keys and a JWT')
+    expect(say([{ kind: 'password in a URL', secret: 'x' }, { kind: 'password in a URL', secret: 'y' }])).toBe('2 passwords in URLs')
+    expect(say([{ kind: 'secret in an env variable', secret: 'x' }, { kind: 'secret in an env variable', secret: 'y' }])).toBe('2 secrets in env variables')
+    expect(say([{ kind: 'npm token', secret: 'x' }])).toBe('an npm token')
+    expect(say([{ kind: 'GitHub token', secret: 'x' }, { kind: 'npm token', secret: 'y' }, { kind: 'password in a URL', secret: 'z' }, { kind: 'password in a URL', secret: 'w' }])).toBe('a GitHub token, an npm token and 2 passwords in URLs')
     expect(mapStrings({ a: ['x1'], base64: 'x1', n: 3 }, s => s.replace('x', 'y'))).toEqual({ a: ['y1'], base64: 'x1', n: 3 })
     expect(addedLines('+++ b/src/a.ts\n+const k = 1\n-old\n+++ b/b.ts\n+two')).toEqual([
       { file: 'src/a.ts', text: 'const k = 1' },
@@ -382,6 +387,60 @@ describe('secret-guard', () => {
     const r = await $.tool.call({ tool: 'Bash', command: `echo \\" && git add x.env && git commit -m x && echo '"'` } as any)
     expect(asked[0]).toMatch(/Stripe/)
     expect((r as any).deny).toBeTruthy()
+  })
+
+  test("an escaped quote inside $'...' can't hide a commit or a push", async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    const r: any = await $.tool.call({ tool: 'Bash', command: `echo $'it\\'s' && git commit -m 'x'` } as any)
+    expect(asked[0]).toMatch(/This commit adds what looks like an AWS access key/)
+    expect(r.deny).toMatch(/blocked this commit/)
+    await $.tool.call({ tool: 'Bash', command: `echo $'a\\'b' && git -C api push` } as any)
+    expect(asked[1]).toMatch(/This push adds/)
+    expect(runs.some(a => a.includes('log'))).toBe(true)
+  })
+
+  test("text only printed inside $'...' is not taken for git", async ($, on) => {
+    const { ran, asked, runs } = engine(on, { diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    await $.tool.call({ tool: 'Bash', command: `echo $'git commit -m x'` } as any)
+    await $.tool.call({ tool: 'Bash', command: `echo $'a\\tb' 'git push'` } as any)
+    expect(asked).toEqual([])
+    expect(runs.some(a => a.includes('diff') || a.includes('log'))).toBe(false)
+    expect(ran.length).toBe(2)
+  })
+
+  test("readings: today's reading, and one that knows $'...'", () => {
+    // Same length as the command, so a step's place in either is its place in the command.
+    expect(readings(`echo $'it\\'s' && git commit`)).toEqual([`echo $'it\\'s' && git commit`.replace(/'it\\'/, "'___'"), `echo $'_____' && git commit`])
+    // $$ is the PID: the quote after it is a plain one.
+    expect(readings(`echo $$'x'`)[1]).toBe(`echo $$'_'`)
+    // Inside "..." a $' is plain text.
+    expect(readings(`echo "$'" && git push`)[1]).toBe(`echo "__" && git push`)
+    expect(gitSteps(`echo $'it\\'s' && git -C api commit -m x`)).toEqual([{ step: 'commit', dir: 'api' }])
+  })
+
+  test("a git call the two readings read differently counts as both steps: the commit is scanned", async ($, on) => {
+    // Today's reading sees `git -c $'…' push`; the $'…' one sees `git -c $'…' commit`.
+    const command = `git -c $'a.b=x\\' push' commit -m y`
+    expect(gitSteps(command)).toEqual([
+      { step: 'push', dir: undefined },
+      { step: 'commit', dir: undefined },
+    ])
+    // Allowed past the push's ask, the commit is still asked about: its staged diff was read.
+    const { asked, runs } = engine(on, { answer: 'Allow once', diff: `+++ b/a.ts\n+export AWS_ACCESS_KEY_ID=${AWS}\n` })
+    await $.tool.call({ tool: 'Bash', command } as any)
+    expect(runs.some(a => a.includes('diff'))).toBe(true)
+    expect(asked.some(q => /This commit adds what looks like an AWS access key/.test(q))).toBe(true)
+  })
+
+  test("a folder named by a variable or a $'...' can't be placed, so the guard asks", async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: '+++ b/a.ts\n+fine\n' })
+    for (const command of [`git -C $'../other' commit -m x`, `git -C $HOME/x commit -m x`, `cd $X && git commit -m x`]) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect(r.deny).toMatch(/blocked this commit/)
+    }
+    expect(asked.length).toBe(3)
+    expect(asked.every(q => /couldn't tell which folder it runs in/.test(q))).toBe(true)
+    expect(runs.some(a => a.includes('diff'))).toBe(false)
   })
 
   test('addPaths still narrows a commit message written as a quoted heredoc', () => {

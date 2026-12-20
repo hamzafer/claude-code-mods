@@ -10,6 +10,7 @@
 // name the kind of secret, never its value.
 import type { EngineInterface, Register } from 'claude-code'
 
+import { bare, readings, shows } from './quotes'
 import { addedLines, builtin, describe, type Finding, mapStrings, MARKER, redact, unique } from './rules'
 
 // `git`, then any global options (`-c k=v`, `-C dir`, `--no-pager`), then the subcommand.
@@ -66,10 +67,8 @@ export const register: Register = (on, options) => {
 
   // 3. Git, before it runs.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const shell = bare(e.command)
-    const commit = GIT_COMMIT.test(shell)
-    const push = GIT_PUSH.test(shell)
-    if (!commit && !push) return next(e)
+    const runs = shows(e.command)
+    if (!runs(GIT_COMMIT) && !runs(GIT_PUSH)) return next(e)
     // Each commit and push call, in its own folder: `git -C a commit && git -C b commit` checks both.
     const seen = new Set<string>()
     for (const { step, dir: c } of gitSteps(e.command)) {
@@ -78,11 +77,11 @@ export const register: Register = (on, options) => {
       if (seen.has(`${step} ${cwd}`)) continue
       seen.add(`${step} ${cwd}`)
       // A commit with its own `git -C` runs elsewhere than the add: scan every untracked file there.
-      let diff = cwd === null ? null : await gitDiff($, cwd, step, GIT_ADD.test(shell) ? (c ? [] : addPaths(e.command)) : null)
+      let diff = cwd === null ? null : await gitDiff($, cwd, step, runs(GIT_ADD) ? (c ? [] : addPaths(e.command)) : null)
       // `git init && git add . && git commit`: no repo yet, so git can't answer. The folder's
       // files are what the first commit takes; a folder the command makes has none yet.
       // Only when git says the folder is no repo: a timeout in a big repo still asks.
-      if (diff === null && cwd !== null && step === 'commit' && GIT_INIT.test(shell) && (await notARepo($, cwd))) diff = await folderFiles($, cwd)
+      if (diff === null && cwd !== null && step === 'commit' && runs(GIT_INIT) && (await notARepo($, cwd))) diff = await folderFiles($, cwd)
       if (diff === null) {
         // git couldn't say what goes in (not a repo, a timeout): ask rather than wave it through.
         stats.held++
@@ -347,18 +346,6 @@ async function allow($: EngineInterface, why: string) {
   }
 }
 
-// The command as the shell reads it: heredoc bodies and quoted strings blanked, so text
-// that merely mentions git (a script, a commit message) is not taken for it.
-// Same length as the command: heredoc bodies become spaces, quoted text becomes _ inside its quotes.
-export function bare(command: string) {
-  const fill = (m: string) => m[0] + '_'.repeat(m.length - 2) + m[m.length - 1]
-  return command
-    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(\n|$)/g, m => m.replace(/[^\n]/g, ' '))
-    // One pass from the left, as the shell reads them: a ' inside "…" quotes nothing,
-    // and an escaped character (\") opens no quote.
-    .replace(/\\[\s\S]|"(?:[^"\\]|\\.)*"|'[^']*'/g, m => (m[0] === '\\' ? m : fill(m)))
-}
-
 // The paths every `git add` in the command stages. [] means all untracked files. It fails
 // closed: once the scan covers only these paths, a path read wrong is a file committed
 // unscanned. So it narrows only when every word after each `add` is a plain relative path
@@ -480,11 +467,13 @@ function drive(p: string) {
 }
 
 // Where git runs: the session's folder, moved by a leading `cd x &&` and then by `git -C y`.
-// null when it can't be placed (see absolute).
+// null when it can't be placed (see absolute), or when the folder names a variable or a $'…'
+// (`git -C $HOME/x`): its value isn't known here.
 async function runDir($: EngineInterface, command: string, c: string | undefined): Promise<string | null> {
   const home = (await $.env.get('HOME')) ?? ''
   const join = (base: string, to: string | undefined, native: boolean) => {
-    if (to === undefined || to.includes('$')) return base
+    if (to === undefined) return base
+    if (to.includes('$')) return null
     if (to === '~' || to.startsWith('~/')) return home ? home + to.slice(1) : base
     const at = absolute(base, to, native)
     return at === undefined ? `${base.replace(/\/$/, '')}/${to}` : at
@@ -500,18 +489,22 @@ export function gitCOf(command: string, step: 'commit' | 'push' = 'commit'): str
 }
 
 // Every commit and push call in the command, each with the folder its own `git -C` names.
+// A call either reading shows counts; both keep the command's length, so a call is known by its
+// place. Where the readings read the same call differently (`git -c $'a\' push' commit`), both
+// count: the guard checks each step it might be.
 export function gitSteps(command: string): { step: 'commit' | 'push'; dir: string | undefined }[] {
-  const out: { step: 'commit' | 'push'; dir: string | undefined }[] = []
-  for (const m of bare(command).matchAll(GIT_STEP)) {
+  const calls = new Map<string, { at: number; step: 'commit' | 'push'; dir: string | undefined }>()
+  for (const m of readings(command).flatMap(shell => [...shell.matchAll(GIT_STEP)])) {
     if (!m.indices?.[1]) continue
     const [from, to] = m.indices[1]
     // A shell word: quoted parts and bare parts run together, as in `"a b"/c`.
     const opts = [...command.slice(from, to).matchAll(/(?:^|[ \t])-C[ \t]+((?:"[^"]*"|'[^']*'|[^\s"'])+)/g)]
     const word = opts.at(-1)?.[1]
     const dir = word === undefined ? undefined : shellWord(word)
-    out.push({ step: m[2] as 'commit' | 'push', dir })
+    const step = m[2] as 'commit' | 'push'
+    calls.set(`${m.index} ${step} ${dir}`, { at: m.index, step, dir })
   }
-  return out
+  return [...calls.values()].sort((a, b) => a.at - b.at).map(({ step, dir }) => ({ step, dir }))
 }
 
 function short(path: string) {

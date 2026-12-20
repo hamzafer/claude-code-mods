@@ -8,32 +8,20 @@ import type { EngineInterface, Register, ToolCallResult } from 'claude-code'
 
 import type { GateStatus } from '../types'
 import { bandsFile, orderRows, parseOrder, stackBands } from './bands'
+import { prArgs } from './merges'
+import type { Merge } from './merges'
+import { at, bare, cdTargets, resolveDir } from './shell'
 
 const LUNA = 'gpt-5.6-luna'
 
-// A command counts only where the shell starts one: at the start, after ; & | ( { or a backtick,
-// or on a new line. Before it may come VAR=x, wrappers (sudo, env, npx, timeout 900, nohup, xargs...),
-// shell keywords (if, then, !...), options and numbers; between the tool and its subcommand,
-// global options (codex -c k=v exec, gh -R o/r pr merge).
-// Words are bounded by [^\s;&|()] and the prefix is capped, so a long command cannot make the match slow.
-const START = String.raw`(?:^|[\n;&|({\x60])[ \t]*`
-const WORD = String.raw`[^\s;&|()\x60]`
-const WRAPPERS = 'sudo|env|npx|bunx|pnpx|time|timeout|nohup|nice|caffeinate|stdbuf|xargs|command|builtin|exec|if|elif|while|until|then|do|else|!'
-const PREFIX = String.raw`(?:(?:\w+=${WORD}*|(?:${WRAPPERS})(?![\w-])|-${WORD}+(?:[ \t]+[^\s;&|()\x60-]${WORD}*)?|\d[\w.]*)[ \t]+){0,8}`
-const OPTS = String.raw`(?:\s+-\S+(?:\s+[^\s;&|)\x60-]\S*)?)*`
-const at = (tool: string, ...sub: string[]) =>
-  new RegExp(START + PREFIX + String.raw`\\?(?:${WORD}*/)?` + tool + sub.map(s => OPTS + String.raw`\s+` + s).join('') + String.raw`(?![\w-])`)
-// A shell that runs the next string (bash -c, sh -lc, eval) or a heredoc (bash <<EOF).
-const RUNNER = /(?:^|[\s;&|({`])(?:(?:(?:ba|z|da|k)?sh)\s+(?:-\S+\s+)*-\w*c|eval)\s+$/
-const SHELL_HEREDOC = /(?:^|[\s;&|({`])(?:ba|z|da|k)?sh(?:\s+-\S+)*\s*$/
-const CODEX_EXEC = at('codex', 'exec')
-const CODEX_REVIEW = at('codex', 'review')
-const GH_MERGE = at('gh', 'pr', 'merge')
+// Where the shell runs codex exec or codex review (see shell.ts).
+const CODEX_EXEC = new RegExp(at('codex', 'exec'))
+const CODEX_REVIEW = new RegExp(at('codex', 'review'))
 
 // Held by the host, so the band survives a hot reload of this file.
 const status = atom({ plugin: 'merge-gate', key: 'status' } as const, null as GateStatus | null)
 
-type Pr = { number: number; title: string; branch: string }
+type Pr = { number: number; title: string; branch: string; url: string }
 type Checks = { pass: number; fail: number; pending: number; failing: string[] }
 
 let bandOrder: Promise<string[]> | undefined // read once per session: restart to apply
@@ -58,7 +46,8 @@ export const register: Register = on => {
       return { deny: 'merge-gate: `codex exec` can edit the branch. The rule is review only: use `codex review`.' }
     }
     if (CODEX_REVIEW.test(shell)) return codexReview($, e.command, () => next(e))
-    if (GH_MERGE.test(shell)) return merge($, shell, e.command, () => next(e))
+    const target = prArgs(shell)
+    if (target.kind !== 'none') return merge($, target, e.command, () => next(e))
     return next(e)
   })
 
@@ -100,7 +89,9 @@ export const register: Register = on => {
 
 // The band order file, as the claude-code-mods checklist saves it; [] on any error.
 async function readBandOrder($: EngineInterface): Promise<string[]> {
-  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
+  // Where the checklist saves it: os.homedir() is USERPROFILE on Windows (even when HOME is set) and HOME elsewhere.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), home)
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
 }
 
@@ -132,11 +123,19 @@ async function codexReview($: EngineInterface, command: string, run: () => Promi
   return run()
 }
 
-async function merge($: EngineInterface, shell: string, command: string, run: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
+async function merge($: EngineInterface, target: Exclude<Merge, { kind: 'none' }>, command: string, run: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
+  if (target.kind === 'many') {
+    return { deny: 'merge-gate: this command merges more than one PR, so it is held. Merge one PR per command, so each PR\'s CI and Codex review are checked.' }
+  }
+  const unknown = {
+    deny: 'merge-gate: could not find the PR that `gh pr merge` names, so the merge is held. Name it in the command itself: its number, URL or branch, and -R owner/repo for another repo.',
+  }
+  if (target.kind === 'unknown') return unknown
   const dir = await runDir($, command)
-  const pr = await currentPr($, dir, prNumber(shell))
+  const pr = await currentPr($, dir, target)
+  if (!pr && (target.pr || target.repo)) return unknown
   if (!pr) return run()
-  const checks = await ciChecks($, pr.number, dir)
+  const checks = await ciChecks($, pr.url, dir)
   const codex = Number((await $.store.get(await codexKey($, dir, pr))) ?? 0)
   const missing = [
     checks.fail > 0 && `CI has ${checks.fail} failing (${checks.failing.join(', ')})`,
@@ -158,138 +157,11 @@ async function merge($: EngineInterface, shell: string, command: string, run: ()
   return { deny: `merge-gate: held the merge of PR #${pr.number}: ${missing.join('; ')}. Finish those first${checks.fail > 0 ? ' (failed CI: /gate rerun)' : ''}.` }
 }
 
-// The command as the shell reads it: heredoc bodies, quoted text and # comments blanked, so text
-// that merely mentions a command (a grep pattern, a commit message, a note) is not taken for one.
-// What the shell does run is kept: $( ) and backticks inside double quotes, the string given to
-// bash -c or eval, a heredoc fed to a shell, and a quoted number ("42").
-export function bare(command: string): string {
-  // The rest of the opener line (cat <<EOF | codex ...) is kept; only the body goes.
-  const text = command.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g, (_m, _q, _tag, tail: string, body: string, at: number) =>
-    SHELL_HEREDOC.test(command.slice(command.lastIndexOf('\n', at - 1) + 1, at)) ? `${tail}\n${body}\n` : `${tail}\n`,
-  )
-  let i = 0
-
-  // A quoted string the shell runs as a command, or a quoted number: what to keep of it, if anything.
-  const keep = (out: string, inner: string) => (RUNNER.test(out) ? `(${bare(inner)})` : /^\d+$/.test(inner) ? inner : null)
-
-  // Plain shell, up to `stop` (the ) or backtick that closes a substitution) or the end.
-  const plain = (stop?: string): string => {
-    let out = ''
-    let depth = 0
-    while (i < text.length) {
-      const c = text[i]
-      if (c === stop && (stop !== ')' || depth === 0)) {
-        i++
-        return out
-      }
-      if (c === '$' && text[i + 1] === "'") {
-        let end = i + 2 // $'...' takes backslash escapes, \' among them
-        while (end < text.length && text[end] !== "'") end += text[end] === '\\' ? 2 : 1
-        out += "''"
-        i = end + 1
-      } else if (c === "'") {
-        const end = text.indexOf("'", i + 1) < 0 ? text.length : text.indexOf("'", i + 1)
-        out += keep(out, text.slice(i + 1, end)) ?? "''"
-        i = end + 1
-      } else if (c === '"') {
-        let end = i + 1
-        while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1
-        const kept = keep(out, text.slice(i + 1, end).replace(/\\(.)/g, '$1'))
-        i++
-        if (kept === null) out += `"${quoted()}"`
-        else {
-          out += kept
-          i = end + 1
-        }
-      } else if (c === '\\') {
-        out += text.slice(i, i + 2)
-        i += 2
-      } else if (c === '#' && (i === 0 || /[\s;&|()`]/.test(text[i - 1]))) {
-        const end = text.indexOf('\n', i)
-        i = end < 0 ? text.length : end
-      } else {
-        if (c === '(') depth++
-        if (c === ')') depth--
-        out += c
-        i++
-      }
-    }
-    return out
-  }
-
-  // Inside double quotes: the text is dropped, the substitutions are kept.
-  const quoted = (): string => {
-    let out = ''
-    while (i < text.length) {
-      const c = text[i]
-      if (c === '"') {
-        i++
-        return out
-      }
-      if (c === '\\') {
-        i += 2
-      } else if (c === '$' && text[i + 1] === '(') {
-        i += 2
-        out += `(${plain(')')})`
-      } else if (c === '`') {
-        i++
-        out += `\`${plain('`')}\``
-      } else {
-        i++
-      }
-    }
-    return out
-  }
-
-  return plain()
-}
-
-// The PR number given to `gh pr merge`, if any (options may come first).
-export function prNumber(shell: string) {
-  const m = GH_MERGE.exec(shell)
-  if (!m) return undefined
-  const rest = shell.slice(m.index + m[0].length)
-  return /^(?:\s+-\S+(?:\s+[^\s;&|)\x60-]\S*)?)*?\s+(\d+)(?![^\s;&|)\x60])/.exec(rest)?.[1]
-}
-
 // Ollama's ChatGPT toggle rewrites the config to a local server or an Ollama model.
 export function isOllama(config: string) {
   const base = /^\s*openai_base_url\s*=\s*"([^"]*)"/m.exec(config)?.[1] ?? ''
   const model = /^\s*model\s*=\s*"([^"]*)"/m.exec(config)?.[1] ?? ''
   return /127\.0\.0\.1:11434|localhost:11434/.test(base) || /^(gemma|llama|qwen|mistral|deepseek|phi|gpt-oss)/i.test(model) || /:\d+b\b|:latest$/.test(model)
-}
-
-// The folders a command moves to before it runs the rest: each leading `cd X &&` or `cd X;`
-// (also inside a leading `(` or `{`), quoted or not, then the same inside a leading
-// `bash -c '...'` or `eval '...'`. Paths are returned as written, in order.
-const LEAD_CD = /^[\s({]*cd[ \t]+(?:'([^']*)'|"((?:[^"\\]|\\.)*)"|((?:[^\s;&|()'"`\\]|\\.)+))[ \t]*(?:&&|;|\n)/
-const LEAD_RUNNER = /^[\s({]*(?:(?:ba|z|da|k)?sh\s+(?:-\S+\s+)*-\w*c|eval)\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")/
-export function cdTargets(command: string): string[] {
-  const dirs: string[] = []
-  let rest = command
-  for (;;) {
-    const m = LEAD_CD.exec(rest)
-    if (!m) break
-    dirs.push(m[1] ?? m[2]?.replace(/\\(.)/g, '$1') ?? m[3].replace(/\\(.)/g, '$1'))
-    rest = rest.slice(m[0].length)
-  }
-  const inner = LEAD_RUNNER.exec(rest)
-  if (inner) dirs.push(...cdTargets(inner[1] ?? inner[2].replace(/\\(.)/g, '$1')))
-  return dirs
-}
-
-// `to` resolved against the folder `from` (absolute), with `~` as `home`. Null when only the
-// shell knows: a variable or glob, `cd -` or another option, `~user`.
-export function resolveDir(from: string, to: string, home: string): string | null {
-  if (/[$`*?]/.test(to) || to.startsWith('-') || /^~[^/]/.test(to)) return null
-  const path = to === '~' || to.startsWith('~/') ? home + to.slice(1) : to.startsWith('/') ? to : `${from}/${to}`
-  const parts: string[] = []
-  for (const p of path.split('/')) {
-    if (p === '' || p === '.') continue
-    if (p === '..') parts.pop()
-    else parts.push(p)
-  }
-  return `/${parts.join('/')}`
 }
 
 // Where the command really runs: the session's folder, moved by any leading `cd`.
@@ -307,27 +179,28 @@ async function runDir($: EngineInterface, command: string): Promise<string> {
 }
 
 // One counter per PR (or per branch before it has one), shared across sessions and worktrees.
-// It is read from the folder the command runs in, not the session's, so a review started with
-// `cd <worktree> && codex review` counts for that worktree's PR. The repo is the main checkout
-// (git's common dir), the same for every worktree of it.
+// A PR's counter is keyed by its URL, so a merge named by -R, GH_REPO or URL finds the review of
+// that PR only. It is read from the folder the command runs in, not the session's, so a review
+// started with `cd <worktree> && codex review` counts for that worktree's PR. Before a PR, the
+// repo is the main checkout (git's common dir), the same for every worktree of it.
 async function codexKey($: EngineInterface, dir: string, known?: Pr | null) {
   const pr = known ?? (await currentPr($, dir))
+  if (pr) return `codex:${pr.url}`
   const common = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir }).catch(() => null)
   const path = common?.exitCode === 0 ? common.stdout.trim() : ''
   const repo = /^\/[^\n]*$/.test(path) ? path.replace(/\/\.git\/?$/, '') : dir // old git prints a relative path
-  if (pr) return `codex:${repo}#${pr.number}`
   const branch = await $.process.run(['git', 'branch', '--show-current'], { cwd: dir }).catch(() => null)
   return `codex:${repo}@${(branch?.exitCode === 0 && branch.stdout.trim()) || dir}` // detached HEAD: per folder
 }
 
-async function currentPr($: EngineInterface, dir?: string, number?: string): Promise<Pr | null> {
-  const args = ['gh', 'pr', 'view', ...(number ? [number] : []), '--json', 'number,title,headRefName,state']
+async function currentPr($: EngineInterface, dir?: string, named?: { pr?: string; repo?: string }): Promise<Pr | null> {
+  const args = ['gh', 'pr', 'view', ...(named?.pr ? [named.pr] : []), ...(named?.repo ? ['-R', named.repo] : []), '--json', 'number,title,headRefName,state,url']
   const r = await $.process.run(args, { timeoutMs: 15_000, ...(dir ? { cwd: dir } : {}) }).catch(() => null)
   if (!r || r.exitCode !== 0) return null
   try {
-    const o = JSON.parse(r.stdout) as { number: number; title: string; headRefName: string; state: string }
+    const o = JSON.parse(r.stdout) as { number: number; title: string; headRefName: string; state: string; url: string }
     if (o.state !== 'OPEN') return null
-    return { number: o.number, title: o.title, branch: o.headRefName }
+    return { number: o.number, title: o.title, branch: o.headRefName, url: o.url }
   } catch {
     return null
   }
@@ -347,7 +220,7 @@ export function countChecks(json: string): Checks {
   }
 }
 
-async function ciChecks($: EngineInterface, pr: number, dir?: string) {
+async function ciChecks($: EngineInterface, pr: number | string, dir?: string) {
   const r = await $.process.run(['gh', 'pr', 'checks', String(pr), '--json', 'name,bucket'], { timeoutMs: 15_000, ...(dir ? { cwd: dir } : {}) }).catch(() => null)
   return countChecks(r?.stdout ?? '[]') // gh exits non-zero while checks fail or run; the JSON is still there
 }

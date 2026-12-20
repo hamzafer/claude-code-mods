@@ -53,7 +53,7 @@ Full descriptions, commands and setup notes are in [docs/mods.md](docs/mods.md).
 - 🔥 [**heatmap**](docs/mods.md#-heatmap): a GitHub-style grid of your Claude time
 - 💳 [**openai-balance**](docs/mods.md#-openai-balance): your OpenAI API credit (needs an Admin key)
 - 🪙 [**openrouter-balance**](docs/mods.md#-openrouter-balance): your OpenRouter credit and spend
-- 📡 [**agent-radar**](docs/mods.md#-agent-radar): one live line per subagent or shell
+- 📡 [**agent-radar**](docs/mods.md#-agent-radar): one live line per subagent, shell or agent CLI
 - 🔍 [**review-watch**](docs/mods.md#-review-watch): running code reviews, live
 - 🌐 [**browser-lanes**](docs/mods.md#-browser-lanes): whether this session has the browser
 - 🕌 [**prayer-times**](docs/mods.md#-prayer-times): the current prayer and the next
@@ -61,7 +61,7 @@ Full descriptions, commands and setup notes are in [docs/mods.md](docs/mods.md).
 - 📝 [**md-preview**](docs/mods.md#-md-preview): Markdown edits rendered like GitHub (needs Chrome)
 
 ### Guard your repo
-- 💥 [**blast-radius**](docs/mods.md#-blast-radius): see what `rm -r` would delete before it runs
+- 💥 [**blast-radius**](docs/mods.md#-blast-radius): see what `rm -r` or `Remove-Item -Recurse` would delete before it runs
 - 🔑 [**secret-guard**](docs/mods.md#-secret-guard): keeps API keys out of Claude's context and your commits
 
 ### Spend less

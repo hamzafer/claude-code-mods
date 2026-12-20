@@ -19,7 +19,7 @@
 | 🔥 | **heatmap** | A GitHub-style grid of your Claude Code time, with your streak, peak hours and top projects | `/heatmap` |
 | 💳 | **openai-balance** | Your OpenAI API credit: an estimated balance with a gauge, today's spend, where the money mostly went, and the last call. Needs an OpenAI organization Admin key | `/openai-balance` |
 | 🪙 | **openrouter-balance** | Your OpenRouter credit: the real balance with a gauge, today's spend and the model the money mostly went to. A regular API key shows the balance too when OpenRouter allows it, plus its own spend and limit | `/openrouter-balance` |
-| 📡 | **agent-radar** | One live line per running subagent (with its model) or background shell | `/radar` |
+| 📡 | **agent-radar** | One live line per running subagent (with its model), background shell or agent CLI | `/radar` |
 | 🔍 | **review-watch** | One live line per running code review (Codex or a review subagent) with the model, target, elapsed time and Codex's latest output. A toast lists the findings when it ends | |
 | 🌐 | **browser-lanes** | Whether this session has a browser, and who holds it | `/browser` |
 | 🕌 | **prayer-times** | The current prayer and how long is left, the next one, and zawal. Computed on your computer, Hanafi or standard Asr | `/prayers` |
@@ -30,7 +30,7 @@
 
 | | Mod | What it does | Command |
 | --- | --- | --- | --- |
-| 💥 | **blast-radius** | Holds `rm -r`, force pushes and migrations, shows what they'd delete, cancels after 60 s with no answer | |
+| 💥 | **blast-radius** | Holds `rm -r` (and PowerShell's `Remove-Item -Recurse`), force pushes and migrations, shows what they'd delete, cancels after 60 s with no answer | |
 | 🔑 | **secret-guard** | Hides API keys and tokens in tool output before Claude reads them, and asks before a write, commit or push adds one. Uses gitleaks when installed | `/secret-guard` |
 
 ### 💸 Spend less
@@ -82,7 +82,7 @@ Most mods add a live line above the Claude Code prompt, like extra status lines.
 - They stack
 - Each hides when it has nothing to show
 
-To order them, run `npx claude-code-mods@latest` and press `o` in the checklist. Move the cursor with up/down or `j`/`k`, move a band with Shift+up/down or `K`/`J`, and press Enter to save. Esc goes back without saving. The order goes to `<config dir>/claude-code-mods/bands.json`, where the config dir is `CLAUDE_CONFIG_DIR` or `~/.claude`. Restart Claude Code to apply it. Bands not in the file sit on top.
+To order them, run `npx claude-code-mods@latest` and press `o` in the checklist. Move the cursor with up/down or `j`/`k`, move a band with Shift+up/down or `K`/`J`, and press Enter to save. Esc goes back without saving. The order goes to `<config dir>/claude-code-mods/bands.json`, where the config dir is `CLAUDE_CONFIG_DIR` or `~/.claude` (on Windows, `%USERPROFILE%\.claude`). Restart Claude Code to apply it. Bands not in the file sit on top.
 
 ### 🙋 Guards ask before they block
 
@@ -129,7 +129,7 @@ Shows what fills the Claude Code context window, as one stacked bar.
 
 Shows how full the Claude Code context window is, and how long the prompt cache stays warm.
 
-- Levels go by percent of the window, so a 1M window stays Clear until 250k tokens
+- Levels go by percent of the window auto-compact measures: the model's, or a smaller `autoCompactWindow`. A 1M window stays Clear until 250k tokens
 - `❄ cache 4:15` estimates how long the prompt cache stays warm. It counts down from the end of the last model request. Every request restarts it, including tool steps
 - Send a prompt before it hits zero and the cached prefix is reused, billed at the cache-read rate
 - The countdown is an estimate from timing, not read from the API. A model switch or /compact starts a fresh cache
@@ -249,7 +249,7 @@ Shows your OpenRouter credit above the Claude Code prompt.
 
 ### 📡 agent-radar
 
-Shows one live line per running Claude Code subagent or background shell.
+Shows one live line per running Claude Code subagent, background shell or agent CLI.
 
 ![agent-radar: a running subagent and two background shells with their latest output above the Claude Code prompt](../images/agent-radar.png)
 
@@ -259,6 +259,7 @@ Shows one live line per running Claude Code subagent or background shell.
 - A Bash call shows as its description or its program (`running curl`), never the whole command line: in the band and in the `/radar` pane
 - `/radar` lists every agent this session
 - A background Bash command (`run_in_background`, or one moved to the background with Ctrl+B) gets a line too, tagged `sh`; one that runs `codex exec`, `opencode run` and the like is labeled with that agent and model. It ends when Claude Code closes its output file, found by `lsof` every 5 seconds (on Linux without `lsof`, by `/proc`; an `lsof` installed mid-session is found within a minute). With neither, it stays "running"
+- An agent CLI run in the foreground (`codex exec`, `grok`, `agy` and the like) gets a line while the call runs, then a check or a cross and a toast. Asking one only for `--version` or `--help` gets none, and neither does a call that was refused. Its output is in the chat, not the pane
 - In the pane, `1` to `9` open that agent's messages, `b` goes back, `c` clears finished agents and `q` closes
 
 ### 🔀 switchboard
@@ -327,6 +328,12 @@ A Claude Code hook that holds `gh pr merge` until CI and a Codex review pass.
 - Holds `gh pr merge` until CI is green and Codex reviewed the PR once
 - If either is missing, it asks you: **Hold** or **Merge anyway**
 - With no one to answer, it holds
+- It checks the PR the merge names: by number, URL, branch, `-R` or `GH_REPO`. A PR it can't look up is held; variables, `xargs`, `find -exec`, `fd -x` and `parallel` are examples
+- Wrappers may be named by path or spelled with quotes, a backslash or a backslash-newline (`x''args`, `g\h`). `env -S`, `doas`, `setsid`, `ionice`, `chronic`, `watch`, `eval`, `busybox` and `flock [options] <file>` count as wrappers
+- A string run as a command counts too: `bash -c '...'`, `env -u X -S '...'`, `eval '...'`, `watch -n 5 '...'`, `flock <file> -c '...'`
+- `gh api` with `-X PUT` on `repos/<owner>/<repo>/pulls/<n>/merge` counts as a merge of that PR
+- A command that merges more than one PR is held: merge one PR per command
+- A merge through `gh api graphql` is not covered
 - Refuses a `codex review` that doesn't set `-c 'model="gpt-5.6-luna"'`. Reviews run on this one fixed model, so change it in `hooks/register.tsx` to yours
 - Refuses a second review of the same PR
 - The PR is the one checked out where the review runs. `cd <worktree> && codex review ...` counts for that worktree's PR, or its branch before it has a PR
@@ -357,7 +364,10 @@ A Claude Code hook that holds risky commands and shows what they would delete.
 ![blast-radius: Claude Code holds rm -rf and lists the files and size it would delete](../images/blast-radius.png)
 
 - Holds `rm -r`, `git push --force` and migrations (prisma, supabase, drizzle-kit, knex, sequelize, rails, alembic, typeorm)
+- Holds PowerShell's `Remove-Item -Recurse` too, and its aliases (`rm`, `ri`, `del`, `erase`, `rd`, `rmdir`), or any of them fed by `Get-ChildItem -Recurse`
+- It doesn't read deletes run through another command or a string: `cmd /c rd /s`, `[IO.Directory]::Delete`, `iex` or `pwsh -c`
 - Lists the files and size an `rm` would delete. It expands `~` and `$HOME`. A path with any other shell variable shows "can't preview" instead of a guess
+- **Windows:** the preview runs Git for Windows' own `bash.exe` (`CLAUDE_CODE_GIT_BASH_PATH`, else Program Files or `LOCALAPPDATA`), never the `bash` on PATH, which is often WSL's launcher. Without Git Bash it says "can't preview". `~` falls back to `USERPROFILE` when `HOME` is unset
 - Lists the remote commits a force push would drop
 - No answer in 60 s cancels the command
 - Claude gets the reason, so an auto-mode or unattended session keeps going
