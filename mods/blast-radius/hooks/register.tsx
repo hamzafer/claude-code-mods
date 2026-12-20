@@ -1,9 +1,12 @@
-// Blast Radius: holds risky Bash commands and shows what they would change.
+// Blast Radius: holds risky Bash and PowerShell commands and shows what they would change.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { HeldCommand } from '../types'
+import { classify } from './bash'
 import { bandsFile, orderRows, parseOrder, stackBands } from './bands'
+import { classifyPowerShell } from './powershell'
+import type { Risk } from './risk'
 
 const PANE = 'blast-radius'
 const MAX_LISTED = 200
@@ -12,10 +15,11 @@ const DEFAULT_TIMEOUT_SECONDS = 60
 // Held by the host, so the drawing redraws when a command is held or released.
 const held = atom({ plugin: 'blast-radius', key: 'held' } as const, null as HeldCommand | null)
 
-const MIGRATION =
-  /\b(prisma\s+(migrate|db\s+push)|supabase\s+(db\s+(reset|push)|migration\s+up)|drizzle-kit\s+(push|migrate)|knex\s+migrate|sequelize(-cli)?\s+db:migrate|rails\s+db:(migrate|reset|drop)|alembic\s+(upgrade|downgrade)|typeorm\s+migration:run)\b/
-
-type Risk = { risk: HeldCommand['risk']; cwd?: string; targets?: string[]; hasQuotes?: boolean }
+// How each shell tool's command is read; any other tool passes through.
+const READERS = new Map<string, (command: string) => Risk | null>([
+  ['Bash', classify],
+  ['PowerShell', classifyPowerShell],
+])
 
 let bandOrder: Promise<string[]> | undefined // read once per session: restart to apply
 
@@ -27,8 +31,11 @@ export const register: Register = (on, options) => {
   // The call holding the pane now. Checked and claimed in one step, so two waiting calls can't both take it.
   let holder: string | null = null
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const found = classify(e.command)
+  on('tool.call', { tool: /^(Bash|PowerShell)$/ }, async ($, e, next) => {
+    const command = 'command' in e ? e.command : undefined
+    const reader = READERS.get(e.tool)
+    if (!reader || typeof command !== 'string') return next(e)
+    const found = reader(command)
     if (!found) return next(e)
 
     // Nothing draws the session (a plain `claude -p` run): nobody can see the buttons, so refuse now.
@@ -46,14 +53,14 @@ export const register: Register = (on, options) => {
       // The call ended while it waited its turn: leave the held one alone.
       if (next.signal.aborted) return { deny: 'blast-radius: held this command, but the call was stopped before it was shown.' }
       if (holder === null && (await read($, held)) === null && holder === null) break
-      await $.process.run(['sleep', '0.25'])
+      await pause($, next.signal)
     }
     holder = e.tool_use_id
     try {
       const measured = await measure($, found)
       const one: HeldCommand = {
         id: e.tool_use_id,
-        command: e.command,
+        command,
         risk: found.risk,
         ...measured,
         where: 'pane',
@@ -82,14 +89,16 @@ export const register: Register = (on, options) => {
             await update($, held, h => (h && h.id === one.id ? { ...h, secondsLeft: left } : h))
           }
         }
-        await $.process.run(['sleep', '0.25'])
+        await pause($, next.signal)
       }
       const decision = isTimedOut ? 'cancel' : (decisions.get(one.id) ?? 'cancel')
       decisions.delete(one.id)
       await update($, held, () => null)
       await $.ui.close({ id: PANE })
 
-      if (decision === 'proceed') return next(e) // runs as written
+      // Runs as written, unless the call ended meanwhile.
+      if (decision === 'proceed' && !next.signal.aborted) return next(e)
+      if (decision === 'proceed') return { deny: 'blast-radius: the call was stopped before the command could run.' }
       if (isTimedOut) {
         return {
           deny:
@@ -105,7 +114,10 @@ export const register: Register = (on, options) => {
       // If the hold failed partway, don't leave its command blocking the next call.
       await update($, held, h => (h && h.id === e.tool_use_id ? null : h)).catch(() => {})
     }
-  })
+  }).catch(($, e, next) =>
+    // Fail closed: a hold that throws or outruns the hook's time limit cancels the command, never lets it run unheld.
+    next.called ? next(e) : { deny: 'blast-radius: could not hold this command to show what it would change, so it was cancelled. Ask the user to run it themselves.' },
+  )
 
   // The hook's loop picks the press up.
   const decide = (id: string, decision: 'proceed' | 'cancel') => {
@@ -136,7 +148,9 @@ export const register: Register = (on, options) => {
 
 // The band order file, as the claude-code-mods checklist saves it; [] on any error.
 async function readBandOrder($: EngineInterface): Promise<string[]> {
-  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
+  // Where the checklist saves it: os.homedir() is USERPROFILE on Windows (even when HOME is set) and HOME elsewhere.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  const file = bandsFile(await $.env.get('CLAUDE_CONFIG_DIR'), home)
   return file && (await $.fs.exists(file)) ? parseOrder(await $.fs.read(file)) : []
 }
 
@@ -186,38 +200,20 @@ export function timeoutFrom(value: unknown): number {
   return Math.ceil(n) // a positive fraction stays a timeout, never 0 (wait forever)
 }
 
-// Which risky kind a command is, if any, looking at each part of a compound command.
-export function classify(command: string): Risk | null {
-  let cwd: string | undefined
-  for (const part of command.split(/&&|\|\||;|\n/)) {
-    const words = split(part.trim())
-    if (words[0] === 'cd' && words[1]) cwd = words[1]
-    const at = words.findIndex(w => w === 'rm')
-    if (at !== -1 && (at === 0 || words[at - 1] === 'sudo')) {
-      const args = words.slice(at + 1)
-      const flags = args.filter(a => a.startsWith('-'))
-      const isRecursive = flags.some(f => f === '--recursive' || (/^-[a-zA-Z]+$/.test(f) && /[rR]/.test(f)))
-      // Quotes are gone after split: remember they were there, so '~' or '$HOME' are not expanded as if bare.
-      if (isRecursive) return { risk: 'delete', cwd, targets: args.filter(a => !a.startsWith('-')), ...(/['"\\]/.test(command) ? { hasQuotes: true } : {}) }
-    }
-    if (words[0] === 'git' && words.includes('push') && words.some(w => w === '-f' || w.startsWith('--force') || /^\+/.test(w))) {
-      return { risk: 'force-push', cwd }
-    }
-    if (MIGRATION.test(part)) return { risk: 'migration', cwd }
-  }
-  return null
-}
-
 // What the command would touch, from the tools' own commands.
 // Paths the preview can't resolve without running the command: shell variables, command substitution, ~user.
 // git in a folder the command names, before any prompt: never run that repo's own fsmonitor hook.
-const GIT = ['git', '-c', 'core.fsmonitor=false', '--no-optional-locks']
+const GIT_ARGS = ['-c', 'core.fsmonitor=false', '--no-optional-locks']
 const UNRESOLVED = /[$`]|^~[^/]/
 const UNRESOLVED_QUOTED = /[$`~]/ // with quotes around, even ~ and $HOME are unknown
 
 async function measure($: EngineInterface, found: Risk): Promise<Pick<HeldCommand, 'summary' | 'details'>> {
   // ~ and $HOME are expanded here; anything else with a variable is reported as unknown, never as "nothing".
-  const home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
+  // Windows sets no HOME unless a shell does: use USERPROFILE there, with the slashes Git Bash reads.
+  const home =
+    (await $.env.get('HOME').catch(() => undefined)) ||
+    (await $.env.get('USERPROFILE').catch(() => undefined))?.replace(/\\/g, '/') ||
+    ''
   // With quotes in the command we can't tell '~' (literal) from ~ (home): don't expand, report it instead.
   const expand = (p: string) => (home && !found.hasQuotes ? p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home) : p)
   const cwd = found.cwd ? expand(found.cwd) : undefined
@@ -225,7 +221,12 @@ async function measure($: EngineInterface, found: Risk): Promise<Pick<HeldComman
   const init = cwd && !unresolved.test(cwd) ? { cwd, timeoutMs: 10_000 } : { timeoutMs: 10_000 }
   try {
     if (found.risk === 'delete') {
+      if (found.fromPipe) return { summary: "can't preview: the paths come from a pipeline, check by hand", details: [] }
       const targets = (found.targets ?? []).map(expand)
+      // No path named (only -Filter or -Include, which delete from the current folder): never "delete nothing".
+      if (targets.length === 0) return { summary: "can't preview: the command names no path, check by hand", details: [] }
+      const { bash } = await hostTools($)
+      if (!bash) return { summary: "can't preview: Git Bash not found, check by hand", details: [] }
       const unknown = targets.filter(t => unresolved.test(t))
       if (unknown.length > 0 || (cwd !== undefined && unresolved.test(cwd))) {
         const list = unknown.length > 0 ? unknown : [`cd ${found.cwd}`]
@@ -233,22 +234,30 @@ async function measure($: EngineInterface, found: Risk): Promise<Pick<HeldComman
       }
       // Unquoted $t expands globs, and nothing else, without running the command. A name starting with `-`
       // (a file called `-delete` matched by `*`) goes in as `./-delete`, so du and find never read it as a flag.
+      // IFS is a newline only, so a path with spaces stays one word; globs still expand.
       const script =
+        "IFS=$'\\n'; " +
         'shopt -s nullglob; for t in "$@"; do for p in $t; do [ -e "$p" ] || continue; case $p in -*) p=./$p ;; esac; ' +
         'echo "S $(du -sk -- "$p" | cut -f1)"; find "$p" -type f | head -n 5000 | sed "s/^/F /"; done; done'
-      const r = await $.process.run(['bash', '-c', script, 'blast-radius', ...targets], init)
+      const r = await $.process.run([bash, '-c', script, 'blast-radius', ...targets], init)
       const lines = r.stdout.split('\n')
       const files = lines.filter(l => l.startsWith('F ')).map(l => short(l.slice(2), targets))
       const kb = lines.filter(l => l.startsWith('S ')).reduce((sum, l) => sum + Number(l.slice(2)), 0)
-      if (files.length === 0 && kb === 0) return { summary: 'delete nothing that exists right now', details: [] }
+      if (files.length === 0 && kb === 0) {
+        // A relative path is looked up from the command's cd, else the session folder: say which, the shell may be elsewhere.
+        const isRelative = targets.some(t => !/^([/~]|[A-Za-z]:)/.test(t))
+        return { summary: `delete nothing that exists right now${isRelative ? ` (relative paths checked from ${cwd ?? 'the session folder'})` : ''}`, details: [] }
+      }
       return {
         summary: `delete ${files.length >= 5000 ? '5000+' : files.length} file${files.length === 1 ? '' : 's'} (${size(kb)})`,
         details: files.slice(0, MAX_LISTED),
       }
     }
+    const { git } = await hostTools($)
     if (found.risk === 'force-push') {
-      const lost = await $.process.run([...GIT, 'log', '--oneline', 'HEAD..@{u}'], init)
-      const ahead = await $.process.run([...GIT, 'log', '--oneline', '@{u}..HEAD'], init)
+      if (!git) return { summary: "can't preview: Git not found, check by hand", details: [] }
+      const lost = await $.process.run([git, ...GIT_ARGS, 'log', '--oneline', 'HEAD..@{u}'], init)
+      const ahead = await $.process.run([git, ...GIT_ARGS, 'log', '--oneline', '@{u}..HEAD'], init)
       const gone = lost.stdout.split('\n').filter(Boolean)
       const added = ahead.stdout.split('\n').filter(Boolean)
       return {
@@ -256,8 +265,8 @@ async function measure($: EngineInterface, found: Risk): Promise<Pick<HeldComman
         details: [...gone.map(c => `lost   ${c}`), ...added.map(c => `pushed ${c}`)].slice(0, MAX_LISTED),
       }
     }
-    const status = await $.process.run([...GIT, 'status', '--porcelain'], init)
-    const touched = status.stdout.split('\n').filter(l => /migrat|schema|prisma|supabase|drizzle/i.test(l))
+    const status = git ? (await $.process.run([git, ...GIT_ARGS, 'status', '--porcelain'], init)).stdout : ''
+    const touched = status.split('\n').filter(l => /migrat|schema|prisma|supabase|drizzle/i.test(l))
     return {
       summary: 'change the database schema (not previewable here)',
       details: touched.map(l => `uncommitted ${l.trim()}`).slice(0, MAX_LISTED),
@@ -265,11 +274,6 @@ async function measure($: EngineInterface, found: Risk): Promise<Pick<HeldComman
   } catch {
     return { summary: `run a risky ${found.risk} command (could not measure it)`, details: [] }
   }
-}
-
-// Shell-like words: quotes kept together, the quotes themselves dropped.
-function split(text: string) {
-  return (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(w => w.replace(/^["']|["']$/g, ''))
 }
 
 // A path from the folder being deleted (build/chunk-1.js), not the whole path.
@@ -286,4 +290,64 @@ function size(kb: number) {
   if (kb >= 1024 * 1024) return `${(kb / 1024 / 1024).toFixed(1)} GB`
   if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB`
   return `${kb} KB`
+}
+
+// Where the preview's shell and git live on this host, and the command the hold loop waits a quarter second
+// with; null where there is none.
+type HostTools = { bash: string | null; git: string | null; wait: string[] | null }
+const POSIX_TOOLS: HostTools = { bash: 'bash', git: 'git', wait: ['sleep', '0.25'] }
+const NO_TOOLS: HostTools = { bash: null, git: null, wait: null } // on Windows, never PATH's: it may be WSL's, or an .exe in the folder
+let hostToolsFound: Promise<HostTools> | undefined // looked up once per session
+
+function hostTools($: EngineInterface): Promise<HostTools> {
+  return (hostToolsFound ??= findHostTools($).catch(() => NO_TOOLS))
+}
+
+// Forgets the host tools found, for tests.
+export function resetHostTools() {
+  hostToolsFound = undefined
+}
+
+// Off Windows: bash, git and sleep from PATH. On Windows: Git for Windows' own bash.exe, git.exe and sleep.exe
+// by full path, since PATH's `bash` is often WSL's launcher (C:\Windows\System32\bash.exe), which garbles the
+// preview's arguments, `sleep` is no executable there at all, and a bare name is looked up in the working folder
+// first (a git.exe in the folder a command cds to). Without Git, Windows' own PowerShell waits.
+async function findHostTools($: EngineInterface): Promise<HostTools> {
+  // Windows gives every process OS=Windows_NT; macOS and Linux don't set it. Past here, a failure finds nothing.
+  if ((await $.env.get('OS').catch(() => undefined)) !== 'Windows_NT') return POSIX_TOOLS
+  const exists = (path: string) => $.fs.exists(path).catch(() => false)
+  const pinned = await $.env.get('CLAUDE_CODE_GIT_BASH_PATH').catch(() => undefined) // Claude Code's own setting for Git Bash
+  const programFiles = await $.env.get('ProgramFiles').catch(() => undefined)
+  const programW6432 = await $.env.get('ProgramW6432').catch(() => undefined)
+  const localAppData = await $.env.get('LOCALAPPDATA').catch(() => undefined)
+  const roots = [
+    pinned?.replace(/[\\/](usr[\\/])?bin[\\/]bash\.exe$/i, ''),
+    programFiles && `${programFiles}\\Git`,
+    programW6432 && `${programW6432}\\Git`,
+    localAppData && `${localAppData}\\Programs\\Git`,
+    'C:\\Program Files\\Git',
+  ].filter((root): root is string => !!root)
+  let bash = pinned && (await exists(pinned)) ? pinned : null
+  let git: string | null = null
+  let sleep: string | null = null
+  for (const root of roots) {
+    if (!bash && (await exists(`${root}\\bin\\bash.exe`))) bash = `${root}\\bin\\bash.exe`
+    for (const at of ['cmd', 'bin', 'mingw64\\bin']) {
+      if (!git && (await exists(`${root}\\${at}\\git.exe`))) git = `${root}\\${at}\\git.exe`
+    }
+    if (!sleep && (await exists(`${root}\\usr\\bin\\sleep.exe`))) sleep = `${root}\\usr\\bin\\sleep.exe`
+  }
+  if (sleep) return { bash, git, wait: [sleep, '0.25'] }
+  const powershell = `${(await $.env.get('SystemRoot').catch(() => undefined)) || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  const wait = (await exists(powershell)) ? [powershell, '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Milliseconds 250'] : null
+  return { bash, git, wait }
+}
+
+// A quarter-second wait. A process run doesn't count against the hook's time limit, and real time passes
+// while a test's clock stands still. $.clock.sleep counts against it, so it is the last resort only: should
+// the hook overrun, its .catch cancels the command. Never throws: the loops check the signal themselves.
+async function pause($: EngineInterface, signal: AbortSignal) {
+  const { wait } = await hostTools($)
+  if (wait && (await $.process.run(wait).then(() => true, () => false))) return
+  await $.clock.sleep(250, { signal }).catch(() => {})
 }
