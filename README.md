@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT"></a>
   <a href="https://github.com/hamzafer/claude-code-mods/actions/workflows/ci.yml"><img src="https://github.com/hamzafer/claude-code-mods/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
-<p align="center"><sub>Gotham-night and matrix-mode were featured in <a href="https://www.youtube.com/watch?v=OMfU5iq8Eik&amp;t=28s">RoboNuggets: Anthropic Just Dropped 7 MASSIVE Claude Features</a> (~1M views)</sub></p>
+<p align="center"><sub>Our gotham-night and matrix-mode themes were featured in <a href="https://www.youtube.com/watch?v=OMfU5iq8Eik&amp;t=28s">RoboNuggets: Anthropic Just Dropped 7 MASSIVE Claude Features</a> (~1M views)</sub></p>
 
 <a id="mission-control"></a>
 
