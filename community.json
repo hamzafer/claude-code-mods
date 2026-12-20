@@ -208,6 +208,15 @@
       "tags": ["band", "toast", "command"]
     },
     {
+      "name": "prismor",
+      "marketplace": "prismor",
+      "repo": "PrismorSec/prismor",
+      "author": "PrismorSec",
+      "url": "https://github.com/PrismorSec/prismor",
+      "description": "Runtime security for Claude Code: checks every prompt and tool call against your local Prismor policy and records a local audit trail. It reports secret leaks and risky commands, and blocks them once you pick enforce in prismor setup. Needs the Prismor CLI (pip install prismor). The policy and audit trail stay local; the CLI checks PyPI for updates and fetches a price list and an advisory feed about once a day (opt-outs in its FAQ)",
+      "tags": ["guard"]
+    },
+    {
       "name": "morse-trainer",
       "marketplace": "morse-clode",
       "repo": "and-n/morse_clode",
