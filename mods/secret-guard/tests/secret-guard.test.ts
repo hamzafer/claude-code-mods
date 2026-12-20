@@ -494,6 +494,72 @@ describe('secret-guard', () => {
     expect(runs.some(a => a.includes('diff') || a.includes('log'))).toBe(false)
   })
 
+  test("a cd it can't place asks, instead of scanning the session's folder", async ($, on) => {
+    const { asked, runs } = engine(on, { answer: 'Block it', diff: '+++ b/a.ts\n+fine\n' })
+    const commands = [
+      'cd ../o | git commit -m x', // a pipe: the commit doesn't follow that cd
+      'true && cd $X && git commit -m x', // not a leading cd
+      'git status; cd ../o && git commit -m x',
+      '(cd ../o && git commit -m x)',
+      'cd ../o && cd sub && git commit -m x',
+      'pushd ../o && git commit -m x',
+      'cd - && git commit -m x', // $OLDPWD
+      'cd -P $X && git commit -m x',
+    ]
+    for (const command of commands) {
+      const r: any = await $.tool.call({ tool: 'Bash', command } as any)
+      expect(r.deny).toMatch(/blocked this commit/)
+    }
+    expect(asked.length).toBe(commands.length)
+    expect(asked.every(q => /couldn't tell which folder it runs in/.test(q))).toBe(true)
+    expect(runs.some(a => a.includes('diff') || a.includes('log'))).toBe(false)
+  })
+
+  test('cd -P, -L, --, || and a line break still move the commit to that folder', async ($, on) => {
+    const { asked, cwds } = engine(on, { diff: '+++ b/a.ts\n+fine\n' })
+    const commands = [
+      'cd ../o || exit; git commit -m x',
+      'cd ../o\ngit commit -m x',
+      'cd -P ../o && git commit -m x',
+      'cd -L ../o && git commit -m x',
+      'cd -- ../o && git commit -m x',
+      'cd -P -- ../o && git commit -m x',
+    ]
+    for (const command of commands) {
+      const before = cwds.length
+      await $.tool.call({ tool: 'Bash', command } as any)
+      expect(cwds.slice(before).filter(Boolean).every(c => c === '/repo/../o')).toBe(true)
+      expect(cwds.slice(before)).toContain('/repo/../o')
+    }
+    expect(asked.length).toBe(0)
+  })
+
+  test("commands with no cd, or one it places, don't ask", async ($, on) => {
+    const { asked, cwds } = engine(on, { diff: '+++ b/a.ts\n+fine\n' })
+    for (const [command, dir] of [
+      ['git commit -m x', '/repo'],
+      ['git commit -m "cd ../o; then"', '/repo'],
+      ['cd ../o && git commit -m x', '/repo/../o'],
+      ['cd "x y" && git commit -m x', '/repo/x y'],
+      ['git -C x commit -m x', '/repo/x'],
+      ["git add a.ts && git commit -m \"$(cat <<'EOF'\nfix\ncd ../o\nEOF\n)\"", '/repo'],
+    ] as const) {
+      const before = cwds.length
+      await $.tool.call({ tool: 'Bash', command } as any)
+      expect(cwds.slice(before)).toContain(dir)
+    }
+    expect(asked.length).toBe(0)
+  })
+
+  test('cdOf reads cd options and the || and line-break separators', () => {
+    expect(cdOf('cd -P ../o && git commit')).toBe('../o')
+    expect(cdOf('cd -- ../o && git commit')).toBe('../o')
+    expect(cdOf('cd ../o || exit; git commit')).toBe('../o')
+    expect(cdOf('cd ../o\ngit commit')).toBe('../o')
+    expect(cdOf('cd - && git commit')).toBe(undefined)
+    expect(cdOf('cd ../o | git commit')).toBe(undefined)
+  })
+
   test('addPaths still narrows a commit message written as a quoted heredoc', () => {
     expect(addPaths("git add a.ts b.md && git commit -m \"$(cat <<'EOF'\nAdd a; run `x` with $HOME\nEOF\n)\" && git push")).toEqual(['a.ts', 'b.md'])
     expect(addPaths("cd app && git add 'b c.md' && git commit -m 'fix (x) & y' && git status")).toEqual(['b c.md'])
