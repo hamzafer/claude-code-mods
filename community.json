@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "black-hole-theme",
+      "marketplace": "black-hole-theme",
+      "repo": "MrBruceKing/claude-black-hole-theme",
+      "author": "MrBruceKing",
+      "url": "https://github.com/MrBruceKing/claude-black-hole-theme",
+      "description": "A live black hole behind the desktop app's Code tab that shows what Claude is doing: it glows amber when Claude needs your OK, turns red as context fills, keeps subagents in orbit and plays a chime when a turn is done. Adds a status line and optional ambience. Runs locally, no network calls",
+      "tags": ["statusline", "command"]
     }
   ]
 }
