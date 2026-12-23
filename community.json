@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "ui-pattern-hint",
+      "marketplace": "null0rm",
+      "repo": "Null0RM/ui-pattern-hint",
+      "author": "Null0RM",
+      "url": "https://github.com/Null0RM/ui-pattern-hint",
+      "description": "Know what a piece of UI looks like but not what it is called? Describe it in the prompt box (\"a menu that opens downward when you click it\") and up to three likely names appear above it. Press one and the name replaces your description, with an Undo. Small moving drawings in the desktop app and VS Code; names and descriptions in the terminal. English and Korean. No network requests and no model calls",
+      "tags": ["band"]
     }
   ]
 }
