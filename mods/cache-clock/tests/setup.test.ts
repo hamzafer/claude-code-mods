@@ -204,6 +204,21 @@ describe('cache-clock setup', () => {
     expect(world.files.has(LOCAL_FILE)).toBe(true)
   })
 
+  test('on Windows, where HOME may be unset, sets up under USERPROFILE', async ($, on) => {
+    const world: World = { files: new Map(), sources: {}, env: { HOME: '', USERPROFILE: '/profile/me' } }
+    await start($, on, world)
+    expect(await run($, 'setup')).toMatch(/The cache line is your status line/)
+    expect(world.files.has('/profile/me/.claude/settings.json')).toBe(true)
+  })
+
+  test('USERPROFILE comes before HOME, as in os.homedir() on Windows', async ($, on) => {
+    const world: World = { files: new Map(), sources: {}, env: { USERPROFILE: '/profile/me' } }
+    await start($, on, world)
+    await run($, 'setup')
+    expect(world.files.has('/profile/me/.claude/settings.json')).toBe(true)
+    expect(world.files.has(USER_FILE)).toBe(false)
+  })
+
   test('quotes a config path for the shell', async ($, on) => {
     const world: World = { files: new Map(), sources: {}, env: { CLAUDE_CONFIG_DIR: '/odd "dir"/$x' } }
     await start($, on, world)
