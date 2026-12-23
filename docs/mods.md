@@ -472,7 +472,7 @@ Renders the Markdown files Claude Code edits, like GitHub does.
 - A green bar marks the blocks the last edit changed
 - **Renderer, best first:**
   1. GitHub's own renderer through `gh api /markdown`, when the file is in a repo with a GitHub remote, git does not ignore it, and `gh` is signed in
-  2. A small built-in renderer, when `gh` is missing, signed out or offline
+  2. A small built-in renderer, when `gh` is missing, signed out or offline, and always on Windows, where the page can't be opened yet
   3. A text view, without Chrome or a terminal that shows images
 - Set `githubRenderer` to off to never send anything to GitHub: every page then uses the built-in renderer. Change it in `/config`, or in `settings.json` under `pluginConfigs["md-preview"].options`
 - `/mdview` does the same, in case a built-in ever takes `/md`
