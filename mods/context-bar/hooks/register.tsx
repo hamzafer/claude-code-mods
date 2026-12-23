@@ -17,6 +17,7 @@ const MESSAGES = '#d97757' // the row that grows, in the accent color
 const FREE = '#808080' // a mid grey thin line reads as empty on dark and light themes alike
 const BUFFER = '#808080'
 const GLYPH = { used: '█', free: '─', buffer: '░' } as const
+const BAR_PX = 12 // the bar's height where it is drawn as an SVG
 
 // Held by the host, so the bar survives a hot reload of this file.
 const reading = atom({ plugin: 'context-bar', key: 'reading' } as const, null as Reading | null)
@@ -81,6 +82,21 @@ export const register: Register = on => {
     const head = `${tokens(r.total)} of ${tokens(r.window)}${r.compactsAt ? ` · compacts at ${tokens(r.compactsAt)}` : ''}`
     const pct = ` ${r.percent}% `
     const level = r.compactsAt ? r.total / r.compactsAt : r.total / r.window
+    // The desktop and mobile apps draw text in a proportional font, so a bar of glyphs overflows and
+    // wraps there: they get the bar as one SVG, stretched to the band's width.
+    let bar
+    if (e.surface === 'desktop' || e.surface === 'mobile') {
+      const { Svg } = $.ui.resolve(e)
+      bar = <Svg source={svgBar(r)} alt={`Context window ${r.percent}% full`} height={BAR_PX} />
+    } else {
+      bar = (
+        <Text>
+          {cells(r, inner).map(c => (
+            <Text color={c.color}>{c.text}</Text>
+          ))}
+        </Text>
+      )
+    }
     const mine = (
       <Box flexDirection="column" borderStyle="round" borderColor="inactive" paddingX={1}>
         <Box flexDirection="row" justifyContent="space-between">
@@ -93,11 +109,7 @@ export const register: Register = on => {
             <Text bold color="black" backgroundColor={level >= 0.9 ? 'red' : level >= 0.7 ? 'yellow' : 'green'}>{pct}</Text>
           </Text>
         </Box>
-        <Text>
-          {cells(r, inner).map(c => (
-            <Text color={c.color}>{c.text}</Text>
-          ))}
-        </Text>
+        {bar}
         {legend(r, inner).map(line => (
           <Text wrap="truncate-end">
             {line.map((s, i) => (
@@ -199,6 +211,26 @@ export function cells(r: Reading, width: number) {
     sizes[i] = size
   }
   return r.slices.map((s, i) => ({ color: s.color, kind: s.kind, text: GLYPH[s.kind].repeat(sizes[i]!) })).filter(c => c.text !== '')
+}
+
+// The bar as an SVG: each slice gets its share of the width, a used one at least a sliver. Free
+// space is a thin line and the buffer a faint block. Its own width is wider than any band, so it
+// fills the band, and it stretches sideways only: the height stays BAR_PX.
+export function svgBar(r: Reading) {
+  const W = 1000
+  const H = BAR_PX
+  const sizes = r.slices.map(s => Math.max(s.kind === 'used' ? 3 : 0, (s.tokens / r.window) * W))
+  const scale = W / Math.max(1, sizes.reduce((a, n) => a + n, 0)) // the slices always sum to W
+  let x = 0
+  const parts = r.slices.map((s, i) => {
+    const w = sizes[i]! * scale
+    const at = x.toFixed(2)
+    x += w
+    if (s.kind === 'free') return `<rect x="${at}" y="${(H / 2 - 0.75).toFixed(2)}" width="${w.toFixed(2)}" height="1.5" fill="${s.color}"/>`
+    if (s.kind === 'buffer') return `<rect x="${at}" y="0" width="${w.toFixed(2)}" height="${H}" fill="${s.color}" fill-opacity="0.35"/>`
+    return `<rect x="${at}" y="0" width="${w.toFixed(2)}" height="${H}" fill="${s.color}"/>`
+  })
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W * 4}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${parts.join('')}</svg>`
 }
 
 // The legend, packed into lines no wider than `width`.

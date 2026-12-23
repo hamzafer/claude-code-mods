@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { cells, legend, resetBandOrder, share, toReading, tokens } from '../hooks/register'
+import { cells, legend, resetBandOrder, share, svgBar, toReading, tokens } from '../hooks/register'
 
 const BAND = { component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 84 } }
 
@@ -106,6 +106,8 @@ describe('context-bar', () => {
     expect(await band.find({ type: 'Text', text: /^186k$/ })).toBeDefined()
     expect(await band.find({ type: 'Text', text: /mcp tools \(deferred\)/ })).toBeUndefined()
     expect(await band.find({ type: 'Text', text: 'band below' })).toBeDefined() // the band beneath stays
+    expect(await band.find({ type: 'Text', text: /^─+$/ })).toBeDefined() // the terminal's bar is glyphs
+    expect(await band.find({ type: 'Svg' })).toBeUndefined()
     // the box is the bottom of the stack: what other mods draw sits above it
     const root: any = await band.drawn()
     expect(root.props.key).toBe('bands')
@@ -114,6 +116,35 @@ describe('context-bar', () => {
     expect(kids[1].props.key).toBe('band:context-bar')
     expect(kids[1].children[0].props.borderStyle).toBe('round')
     await band.unmount()
+  })
+
+  test('the SVG bar has one rect per slice and fills its width', () => {
+    const r = toReading(BREAKDOWN)
+    const svg = svgBar(r)
+    const rects = [...svg.matchAll(/<rect x="([\d.]+)"[^>]*? width="([\d.]+)"/g)].map(m => ({ x: parseFloat(m[1]!), width: parseFloat(m[2]!) }))
+    expect(rects.length).toBe(r.slices.length)
+    expect(rects[0]!.x).toBe(0)
+    for (let i = 1; i < rects.length; i++) expect(Math.abs(rects[i]!.x - (rects[i - 1]!.x + rects[i - 1]!.width)) < 0.02).toBe(true) // no gap, no overlap
+    const last = rects.at(-1)!
+    expect(Math.round(last.x + last.width)).toBe(1000) // the whole viewBox
+    expect(rects.every(rect => rect.width > 2)).toBe(true) // a small used slice still shows
+    expect(svg).toContain('viewBox="0 0 1000 12"')
+    expect(svg).toContain('preserveAspectRatio="none"') // stretches to the band's width
+  })
+
+  test('the desktop and mobile apps draw the bar as one SVG, not as glyphs', async ($, on) => {
+    engine(on)
+    await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
+    await settle()
+    for (const surface of ['desktop', 'mobile']) {
+      const band = await $.ui.mount({ plugin: 'context-bar', surface, ...BAND } as any)
+      const svg: any = await band.find({ type: 'Svg' })
+      expect(svg.props.source).toBe(svgBar(toReading(BREAKDOWN)))
+      expect(svg.props.alt).toBe('Context window 20% full')
+      expect(await band.find({ type: 'Text', text: /[█─░]{2,}/ })).toBeUndefined() // glyphs overflow and wrap in a proportional font
+      expect(await band.find({ type: 'Text', text: /^messages $/ })).toBeDefined() // the header and legend stay text
+      await band.unmount()
+    }
   })
 
   test('follows the band order file', async ($, on) => {

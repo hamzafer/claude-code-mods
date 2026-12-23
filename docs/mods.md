@@ -119,6 +119,7 @@ Shows what fills the Claude Code context window, as one stacked bar.
 ![context-bar: Claude Code context window usage as a stacked bar with a legend](../images/context-bar.png)
 
 - One bar the width of the band, split by what fills the window: system prompt, tools, MCP tools, memory files, skills, messages, then free space and the compaction buffer. Each used category gets its own color, messages in orange. Free space is a thin gray line (`─`), and the compaction buffer is hatched (`░`)
+- In the Desktop and mobile apps, where text is not monospaced, the bar is drawn as one image that fills the band. The compaction buffer is a faint block there
 - The header shows the tokens in use, the window, where auto-compaction runs (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` included), and the percent. The percent turns yellow at 70% of the compaction point and red at 90%
 - The legend lists each category's tokens and share of the window. Tool schemas loaded on demand are left out, as `/context` leaves them out of its grid
 - It refreshes after each of the main agent's turns, after a compaction and after a `/clear`, from the same breakdown `/context` draws, estimated locally (no extra API calls)

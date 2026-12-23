@@ -46,7 +46,7 @@
     {
       "name": "context-bar",
       "description": "Your context window as a stacked bar above the prompt, a color per category, with token counts and the compaction point. /context-bar shows or hides it.",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "source": "./mods/context-bar",
       "category": "See what's happening",
       "tags": [
