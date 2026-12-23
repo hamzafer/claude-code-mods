@@ -7,7 +7,7 @@ import { githubRepo, MD_FILE } from '../hooks/register'
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PANE = { component: 'Pane', requestId: 'md-preview', props: { title: 'Markdown', isFocused: true, bodyColumns: 100, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } }
 
-type Opts = { chrome?: boolean; gh?: 'ok' | 'fail' | 'missing'; term?: string; remote?: string; shFails?: boolean; lsFails?: boolean; os?: string; openWriteFails?: boolean; ignored?: string[] }
+type Opts = { chrome?: boolean; gh?: 'ok' | 'fail' | 'missing'; term?: string; remote?: string; shFails?: boolean; lsFails?: boolean; os?: string; openWriteFails?: boolean; ignored?: string[]; env?: Record<string, string>; repo?: string }
 
 // Stands for the engine beneath the mod: a small disk, gh, git and Chrome.
 function engine(on: any, opts: Opts = {}) {
@@ -39,26 +39,33 @@ function engine(on: any, opts: Opts = {}) {
   on('turn.start', (_$: any, e: any) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'ok' }))
   on('tool.call', (_$: any, e: any) => {
-    if (e.tool === 'Write') disk[e.file_path] = e.content
-    if (e.tool === 'Edit') disk[e.file_path] = (disk[e.file_path] ?? '').replace(e.old_string, e.new_string)
+    const file = e.file_path?.replace(/\\/g, '/') // one file, however its path is spelled
+    if (e.tool === 'Write') disk[file] = e.content
+    if (e.tool === 'Edit') disk[file] = (disk[file] ?? '').replace(e.old_string, e.new_string)
     return { result: {}, text: 'ok' }
   })
+  // As Windows does, either slash names the file; the test engine may also put a folder before a drive path.
+  const onDisk = (path: string) => {
+    const slashed = path.replace(/\\/g, '/')
+    return slashed.slice(Math.max(0, slashed.lastIndexOf('C:/')))
+  }
   on('fs.read', (_$: any, e: any) => {
-    if (disk[e.path] === undefined) throw new Error(`ENOENT ${e.path}`)
-    return { value: disk[e.path] }
+    if (disk[onDisk(e.path)] === undefined) throw new Error(`ENOENT ${e.path}`)
+    return { value: disk[onDisk(e.path)] }
   })
   on('fs.write', (_$: any, e: any) => {
     if (opts.openWriteFails && /\/open-\d+\.html$/.test(e.path)) throw new Error(`EACCES ${e.path}`)
     return (writes[e.path] = e.text), { value: undefined }
   })
-  on('fs.exists', (_$: any, e: any) => ({ value: e.path === CHROME ? opts.chrome !== false : e.path === '/usr/bin/open' ? true : disk[e.path] !== undefined }))
-  on('env.get', (_$: any, e: any) => ({ value: ({ TERM_PROGRAM: opts.term ?? 'ghostty', TMPDIR: '/tmp/', HOME: '/home/me' } as Record<string, string>)[e.name] }))
+  on('fs.exists', (_$: any, e: any) => ({ value: e.path === CHROME ? opts.chrome !== false : e.path === '/usr/bin/open' ? true : disk[onDisk(e.path)] !== undefined }))
+  on('env.get', (_$: any, e: any) => ({ value: (opts.env ?? ({ TERM_PROGRAM: opts.term ?? 'ghostty', TMPDIR: '/tmp/', HOME: '/home/me' } as Record<string, string>))[e.name] }))
   on('process.run', (_$: any, e: any) => {
     runs.push({ argv: [...e.argv], stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
     const cmd = e.argv[0]
     if (cmd === 'git' && e.argv[1] === 'ls-files') {
       if (opts.lsFails) throw new Error('timed out')
-      const md = Object.keys(disk).filter(f => f.startsWith('/repo/') && /\.(md|mdx|markdown)$/.test(f)).map(f => f.slice('/repo/'.length))
+      const repo = opts.repo ?? '/repo/'
+      const md = Object.keys(disk).filter(f => f.startsWith(repo) && /\.(md|mdx|markdown)$/.test(f)).map(f => f.slice(repo.length))
       const sep = e.argv.includes('-z') ? '\0' : '\n'
       return { value: { exitCode: 0, stdout: md.join(sep) + sep, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -97,6 +104,52 @@ async function start($: any) {
 const mount = ($: any, surface = 'terminal') => $.ui.mount({ plugin: 'md-preview', surface, ...PANE } as any)
 
 describe('md-preview', () => {
+  test('on Windows, /md takes relative, drive and ~ paths', async ($, on) => {
+    const { disk } = engine(on, { env: { USERPROFILE: 'C:\\Users\\me', HOME: '/c/Users/other' } })
+    disk['C:/Users/me/repo/docs/guide.md'] = '# Guide\n'
+    disk['C:/Users/me/repo/README.md'] = '# Title\n'
+    disk['C:/Users/me/notes.md'] = '# Notes\n'
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: 'C:\\Users\\me\\repo' } as any)
+    const md = async (args: string) => (await $.command.run({ command: 'md', args } as any)).text
+    expect(await md('docs\\nope.md')).toBe('no file at C:/Users/me/repo/docs/nope.md')
+    expect(await md('~\\nope.md')).toBe('no file at C:/Users/me/nope.md')
+    expect(await md('C:\\x\\nope.md')).toBe('no file at C:/x/nope.md')
+    expect(await md('README.md')).toMatch(/^README\.md\. /)
+    expect(await md('docs\\guide.md')).toMatch(/^guide\.md\. /)
+    expect(await md('C:\\Users\\me\\repo\\docs\\guide.md')).toMatch(/^guide\.md\. /)
+    expect(await md('C:/Users/me/repo/README.md')).toMatch(/^README\.md\. /)
+    expect(await md('~/notes.md')).toMatch(/^notes\.md\. /)
+    expect(await md('..\\..\\..\\..\\..\\Users\\me\\notes.md')).toMatch(/^notes\.md\. /)
+    expect(await md('compare README.md docs\\guide.md')).toMatch(/README\.md \| guide\.md side by side/)
+  })
+
+  test('on Windows, a Write/Edit path and the shell snapshot name a file the same way', async ($, on) => {
+    const { disk, toasts } = engine(on, { repo: 'C:/Users/me/repo/' })
+    disk['C:/Users/me/repo/README.md'] = '# Title\n\nOld paragraph.\n'
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: 'C:\\Users\\me\\repo' } as any)
+    await $.turn.start({ text: 'update the docs', turnId: 't1' } as any)
+    await $.tool.call({ tool: 'Bash', command: 'ls' } as any) // takes the snapshot
+    await $.tool.call({ tool: 'Edit', file_path: 'C:\\Users\\me\\repo\\README.md', old_string: 'Old', new_string: 'New' } as any)
+    await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1 } as any)
+    expect(toasts).toEqual(['README.md changed · /md to preview'])
+  })
+
+  test('on Windows, /md open sends nothing to GitHub', async ($, on) => {
+    const { disk, runs } = engine(on, { repo: 'C:/Users/me/repo/', os: 'MINGW64_NT' })
+    disk['C:/Users/me/repo/README.md'] = '# Title\n'
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: 'C:\\Users\\me\\repo' } as any)
+    await $.command.run({ command: 'md', args: 'README.md' } as any)
+    await $.command.run({ command: 'md', args: 'open' } as any)
+    expect(runs.some(r => r.argv[0] === 'xdg-open')).toBe(true) // the page was built
+    expect(runs.some(r => r.argv[0] === 'gh')).toBe(false)
+  })
+
+  test('without a drive letter, ~ is HOME even when USERPROFILE is set (WSL)', async ($, on) => {
+    engine(on, { env: { HOME: '/home/me', USERPROFILE: 'C:\\Users\\me' } })
+    await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/repo' } as any)
+    expect((await $.command.run({ command: 'md', args: '~/nope.md' } as any)).text).toBe('no file at /home/me/nope.md')
+  })
+
   test('catches Markdown a shell command writes, and new files', async ($, on) => {
     const { disk, toasts } = engine(on)
     await start($)

@@ -98,6 +98,9 @@ const SNAPSHOT_FILES = 200
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell'])
 let snapshotting: Promise<void> | null = null // shared, so parallel shell calls take one snapshot
 
+// A Windows path comes with a drive and backslashes; everything here reads '/'. Elsewhere a backslash is part of a name.
+const DRIVE = /^[A-Za-z]:[\\/]/
+const slashes = (path: string) => (DRIVE.test(path) ? path.replace(/\\/g, '/') : path)
 const base = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const folder = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
 
@@ -157,23 +160,28 @@ async function placeOwnPane($: EngineInterface, layout: unknown, previous: unkno
 }
 
 function absolute(arg: string) {
+  const isWindows = DRIVE.test(session.cwd)
   let p = arg.replace(/^["']|["']$/g, '')
+  if (isWindows) p = p.replace(/\\/g, '/') // docs\a.md, ~\a.md
   if (p.startsWith('~/') && session.home) p = session.home + p.slice(1)
-  else if (!p.startsWith('/')) p = `${session.cwd.replace(/\/$/, '')}/${p}`
+  else if (!p.startsWith('/') && !(isWindows && DRIVE.test(p))) p = `${session.cwd.replace(/\/$/, '')}/${p}`
+  const root = isWindows && DRIVE.test(p) ? 1 : 0 // '..' stops at C:
   const parts: string[] = []
   for (const s of p.split('/')) {
-    if (s === '..') parts.pop()
+    if (s === '..') { if (parts.length > root) parts.pop() }
     else if (s && s !== '.') parts.push(s)
   }
-  return `/${parts.join('/')}`
+  return root ? parts.join('/') : `/${parts.join('/')}`
 }
 
 export const register: Register = (on, options) => {
   session.useGithub = options.githubRenderer !== false
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    session.cwd = e.cwd
-    session.home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
+    session.cwd = slashes(e.cwd)
+    // On Windows USERPROFILE first, as HOME may be unset. Elsewhere HOME, even if USERPROFILE came along (WSL).
+    const profile = DRIVE.test(e.cwd) ? await $.env.get('USERPROFILE').catch(() => undefined) : undefined
+    session.home = slashes(profile || (await $.env.get('HOME').catch(() => undefined)) || '')
     session.opener = ''
     session.canImage = await imageTerminal($)
     // /md, or /mdview if a built-in ever takes /md.
@@ -219,8 +227,9 @@ export const register: Register = (on, options) => {
       await snapshotting
     }
     if (!EDIT_TOOLS.has(e.tool) || e.agentId) return next(e)
-    const path = (e as unknown as { file_path?: unknown }).file_path
-    if (typeof path !== 'string' || !MD_FILE.test(path)) return next(e)
+    const given = (e as unknown as { file_path?: unknown }).file_path
+    if (typeof given !== 'string' || !MD_FILE.test(given)) return next(e)
+    const path = slashes(given) // one spelling for Write/Edit, the snapshot and /md
     const before = await $.fs.read(path).catch(() => null) // before the write lands
     const r = await next(e)
     if (r.deny !== undefined || r.isError === true) return r
@@ -660,7 +669,8 @@ async function drawAgainIfStale($: EngineInterface) {
 
 // GitHub's own renderer, through the person's gh; null when it cannot be used.
 async function github($: EngineInterface, md: string, path: string): Promise<string | null> {
-  if (!session.useGithub || (await $.clock.now()) < session.ghDownUntil) return null
+  // Nothing here can draw or open a page on Windows yet, so no text goes to GitHub for one.
+  if (!session.useGithub || DRIVE.test(session.cwd) || (await $.clock.now()) < session.ghDownUntil) return null
   if (new TextEncoder().encode(md).length > GH_MAX_BYTES) return null // too large for the API: built-in, no penalty
   const repo = await repoOf($, folder(path))
   if (!repo) return null // not in a GitHub repo: the Markdown stays on this machine
