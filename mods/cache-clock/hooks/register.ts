@@ -166,7 +166,8 @@ async function targetFile($: EngineInterface, source: string | null) {
 async function configDir($: EngineInterface) {
   const custom = await $.env.get('CLAUDE_CONFIG_DIR')
   if (custom) return custom.replace(/\/+$/, '')
-  const home = await $.env.get('HOME')
+  // Claude Code's own folder is under os.homedir(): USERPROFILE on Windows, where only some shells set HOME.
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
   if (!home) throw new Error('HOME is not set, so the Claude config folder is unknown.')
   return `${home}/.claude`
 }

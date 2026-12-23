@@ -1,6 +1,6 @@
 {
   "name": "cache-clock",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A prompt-cache line under your status line, from Claude Code's own cache figures: time left while warm, hit rate and misses, and how many tokens the next message re-caches once cold. /cache-clock setup adds it.",
   "author": {
     "name": "Hamza Zafar",
