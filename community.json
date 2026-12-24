@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "snowfall",
+      "marketplace": "murrrda",
+      "repo": "murrrda/snowfall",
+      "author": "murrrda",
+      "url": "https://github.com/murrrda/snowfall",
+      "description": "A light winter theme made of particles, with Clawd in a scarf who jogs while Claude works, waves when it needs you and leaps when a job is done. Desktop app only. No network requests and no model calls",
+      "tags": []
     }
   ]
 }
