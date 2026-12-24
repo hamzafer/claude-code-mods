@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "hivemind",
+      "marketplace": "hivemind-mods",
+      "repo": "TheSaltisHere/Hivemind",
+      "author": "TheSaltisHere",
+      "url": "https://github.com/TheSaltisHere/Hivemind",
+      "description": "A pixel pet on the message box that acts out what Claude is doing, with a small helper for each running agent (up to four), an agent dashboard and a GitHub look. The pet needs the desktop app; tested on macOS",
+      "tags": ["pane", "command"]
     }
   ]
 }
