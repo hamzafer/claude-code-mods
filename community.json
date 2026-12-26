@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "quickband",
+      "marketplace": "quickband",
+      "repo": "YigitBolat/quickband-claude-code",
+      "author": "YigitBolat",
+      "url": "https://github.com/YigitBolat/quickband-claude-code",
+      "description": "Side panel for the macOS terminal: chats from every folder, usage limits, project changes, saved prompts and themes",
+      "tags": ["pane"]
     }
   ]
 }
