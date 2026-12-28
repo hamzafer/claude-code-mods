@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "pixel-loft",
+      "marketplace": "pixel-loft",
+      "repo": "Arielkuznets/pixel-loft",
+      "author": "Arielkuznets",
+      "url": "https://github.com/Arielkuznets/pixel-loft",
+      "description": "A pixel house in the margin of the chat. Its companion codes, boxes, plays, waters a plant and writes sourced quotes on a blackboard, waves while a question waits for you, and gets a small helper for each subagent. A sign under the house shows the plan limits, the last test run and what waits in Git, and a click on it hides the house. Desktop app only, with a dark theme. No network requests and no model calls; it runs git status",
+      "tags": ["command"]
     }
   ]
 }
