@@ -373,6 +373,19 @@ A Claude Code hook that holds risky commands and shows what they would delete.
 - Claude gets the reason, so an auto-mode or unattended session keeps going
 - The pane counts down (`auto-cancels in 42 s`). It never runs the command on its own
 - Set `timeoutSeconds` to change the wait (`0` waits forever). Change it in `/config`, or in `settings.json` under `pluginConfigs["blast-radius"].options`
+- Set `theme` there too, to change how the countdown looks. `plain` is the default, a line of text. `bomb`, `dynamite`, `digital` and `hourglass` draw a picture and a burning fuse, `minimal` the fuse alone. They turn yellow at 20 s and red at 5 s. A narrow pane gets a smaller picture. Outside the terminal, the themes need Claude Code 2.1.331 or newer
+
+```
+             \|/
+       .------*-     ⚠ Blast Radius held a command (Deletes files)
+      _|_    /|\     $ rm -rf build
+   .d#####b.         delete 9 files (1.1 MB)
+  d@@#######b          build/chunk-0.js
+  #@#########          …
+  q#########p        [Cancel] [Proceed]
+   'q#####p'         @~~~~~~~~~~~~~~~~~~~~* auto-cancels in 60 s
+```
+
 - With no screen attached (a plain `claude -p` run, or an SDK host that draws nothing), it cancels at once. Nobody can answer
 - One command is held at a time. A second one waits its turn, then gets its own full countdown
 

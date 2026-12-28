@@ -1,6 +1,6 @@
 {
   "name": "blast-radius",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Holds risky Bash and PowerShell commands and shows what they would change before they run.",
   "author": {
     "name": "Hamza Zafar",
@@ -14,6 +14,13 @@
       "description": "How long a held command waits for Cancel or Proceed before it is canceled. 0 waits forever.",
       "default": 60,
       "min": 0
+    },
+    "theme": {
+      "type": "string",
+      "title": "Countdown theme",
+      "description": "How the wait is drawn. plain: a line of text. bomb, dynamite, digital, hourglass: a picture and a burning fuse. minimal: the fuse alone.",
+      "default": "plain",
+      "options": ["plain", "bomb", "dynamite", "digital", "hourglass", "minimal"]
     }
   }
 }
