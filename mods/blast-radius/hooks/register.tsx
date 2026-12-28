@@ -7,6 +7,9 @@ import { classify } from './bash'
 import { bandsFile, orderRows, parseOrder, stackBands } from './bands'
 import { classifyPowerShell } from './powershell'
 import type { Risk } from './risk'
+import { themeFrom } from './themes'
+import type { Theme } from './themes'
+import { fuseLine, layoutFor, themedWindow } from './window'
 
 const PANE = 'blast-radius'
 const MAX_LISTED = 200
@@ -26,6 +29,7 @@ let bandOrder: Promise<string[]> | undefined // read once per session: restart t
 export const register: Register = (on, options) => {
   // How long a held command waits for a press before it is cancelled; 0 waits forever.
   const timeoutSeconds = timeoutFrom(options.timeoutSeconds)
+  const theme = themeFrom(options.theme)
   // The press of a Button, by held command id.
   const decisions = new Map<string, 'proceed' | 'cancel'>()
   // The call holding the pane now. Checked and claimed in one step, so two waiting calls can't both take it.
@@ -128,14 +132,14 @@ export const register: Register = (on, options) => {
     const one = await read($, held)
     const { Text } = $.ui.resolve(e)
     if (!one) return <Text dimColor>Nothing held.</Text>
-    return report($, e, one, decide)
+    return report($, e, one, decide, { theme, total: timeoutSeconds, columns: e.props.bodyColumns })
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const one = await read($, held)
     if (!one || one.where !== 'band' || e.props.hasSurvey) return next(e)
     // a held command takes the whole band until answered; the key lets the band order place it
-    return stackBands(undefined, 'blast-radius', report($, e, one, decide), 'below', await (bandOrder ??= readBandOrder($).catch(() => [])))
+    return stackBands(undefined, 'blast-radius', report($, e, one, decide, { theme, total: timeoutSeconds, columns: e.props.bodyColumns }), 'below', await (bandOrder ??= readBandOrder($).catch(() => [])))
   })
 
   // Claude Code 2.1.323+: the engine stacks each plugin's row; the band order sorts them here.
@@ -164,12 +168,16 @@ function report(
   e: Parameters<EngineInterface['ui']['resolve']>[0],
   one: HeldCommand,
   decide: (id: string, d: 'proceed' | 'cancel') => void,
+  look: { theme: Theme; total: number; columns: number },
 ) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const label = { delete: 'Deletes files', 'force-push': 'Force push', migration: 'Database migration' }[one.risk]
   const shown = one.where === 'band' ? one.details.slice(0, 5) : one.details
-  return (
-    <Box flexDirection="column" paddingX={1}>
+  const isPlain = look.theme === 'plain'
+  const at = { secondsLeft: one.secondsLeft, total: look.total }
+  const layout = layoutFor(look.theme, at, look.columns, one.where === 'band')
+  const content = (
+    <Box flexDirection="column" {...(isPlain ? { paddingX: 1 } : { flexGrow: 1, flexShrink: 1, minWidth: 0 })}>
       <Text>
         <Text color="red" bold>{'⚠ Blast Radius held a command '}</Text>
         <Text dimColor>{`(${label})`}</Text>
@@ -183,14 +191,16 @@ function report(
       <Box flexDirection="row" gap={1}>
         <Button key="cancel" label="Cancel" hotkey="c" variant="primary" autoFocus onPress={() => decide(one.id, 'cancel')} />
         <Button key="proceed" label="Proceed" hotkey="y" onPress={() => decide(one.id, 'proceed')} />
-        {one.secondsLeft != null && (
+        {isPlain && one.secondsLeft != null && (
           <Text key="countdown" color={one.secondsLeft <= 10 ? 'yellow' : undefined} dimColor={one.secondsLeft > 10}>
             {`auto-cancels in ${one.secondsLeft} s`}
           </Text>
         )}
       </Box>
+      {!isPlain && fuseLine({ Box, Text }, e.surface, at, layout.textColumns)}
     </Box>
   )
+  return isPlain ? content : themedWindow({ Box, Text }, e.surface, at, layout, content)
 }
 
 // The timeoutSeconds option as whole seconds: a number or a numeric string, 0 to wait forever.

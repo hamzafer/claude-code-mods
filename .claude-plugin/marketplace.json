@@ -21,7 +21,7 @@
     {
       "name": "blast-radius",
       "description": "Holds risky Bash and PowerShell commands and shows what they would change before they run.",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "source": "./mods/blast-radius",
       "category": "Guard your repo",
       "tags": [
