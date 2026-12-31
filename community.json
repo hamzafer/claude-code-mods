@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "usage-band",
+      "marketplace": "claude-usage-mod",
+      "repo": "KhadeerBasha1232/claude-usage-mod",
+      "author": "KhadeerBasha1232",
+      "url": "https://github.com/KhadeerBasha1232/claude-usage-mod",
+      "description": "The 5-hour and weekly plan limits above the prompt, as cells that fill up like a battery (one line of text in the terminal): reset times, when you'll run out at your recent pace, context fill and session cost. Asks before a message into a big chat whose cache has expired, and /usage-band opens a pane with the history. No network requests, and no model calls unless you choose to compact",
+      "tags": ["band", "pane", "toast", "command"]
     }
   ]
 }
