@@ -269,6 +269,15 @@
       "url": "https://github.com/Kromatic-Innovation/context-bar-slim",
       "description": "A one-line fork of context-bar: the percentage and a stacked bar of the context window that fills any width, with a toggle that opens a legend of each slice's share. /context-bar-slim shows or hides it",
       "tags": ["band", "command"]
+    },
+    {
+      "name": "claude-mem",
+      "marketplace": "thedotmack",
+      "repo": "thedotmack/claude-mem",
+      "author": "thedotmack",
+      "url": "https://github.com/thedotmack/claude-mem",
+      "description": "Persistent cross-session memory for Claude Code: captures observations across sessions and recalls them with progressive search, timeline, and detail lookup tools. Works locally or synced via cmem.ai",
+      "tags": []
     }
   ]
 }
